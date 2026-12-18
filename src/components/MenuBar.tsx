@@ -71,6 +71,9 @@ interface MenuBarProps {
   recording: boolean;
   touring: boolean;
   dirty: boolean;
+  demos?: Array<{ id: string; title: string; glyph: string; tagline: string }>;
+  activeDemoId?: string;
+  onOpenDemo?: (id: string) => void;
 }
 
 export type StudioAction =
@@ -78,9 +81,9 @@ export type StudioAction =
   | 'export-x3d-source' | 'export-x3d-edited' | 'export-x3d-walk' | 'export-x3dj'
   | 'export-glb' | 'export-gltf' | 'export-obj' | 'export-stl' | 'export-ply' | 'export-usdz'
   | 'shot-1' | 'shot-2' | 'shot-4' | 'record-turntable' | 'record-toggle'
-  | 'tour-toggle' | 'xr-vr' | 'xr-ar' | 'copy-link';
+  | 'tour-toggle' | 'xr-vr' | 'xr-ar' | 'copy-link' | 'open-village-square';
 
-type MenuKey = 'file' | 'view' | 'nav' | 'three' | 'capture' | null;
+type MenuKey = 'file' | 'view' | 'nav' | 'three' | 'capture' | 'demos' | null;
 
 export const MenuBar: React.FC<MenuBarProps> = ({
   samples,
@@ -119,6 +122,9 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   recording,
   touring,
   dirty,
+  demos = [],
+  activeDemoId = '',
+  onOpenDemo,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -385,6 +391,32 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   <span className="shortcut">{acc.gizmoMode === gm ? '●' : ''}</span>
                 </button>
               ))}
+            </div>
+          )}
+        </div>
+
+        {/* DEMOS MENU */}
+        <div className="menu-trigger">
+          <button
+            className={`menu-btn ${openMenu === 'demos' ? 'active' : ''}`}
+            onClick={() => setOpenMenu(openMenu === 'demos' ? null : 'demos')}
+            onMouseEnter={() => openMenu && setOpenMenu('demos')}
+          >
+            Demos
+          </button>
+          {openMenu === 'demos' && (
+            <div className="menu-dropdown" style={{ minWidth: 300 }}>
+              <div className="menu-section-title">Interactive demos</div>
+              {demos.map((d) => (
+                <button key={d.id} className="menu-item" onClick={() => { setOpenMenu(null); onOpenDemo?.(d.id); }}>
+                  <span className="left"><b style={{ width: 18, display: 'inline-block' }}>{d.glyph}</b> {d.title} <small style={{ opacity: 0.55, marginLeft: 6 }}>{d.tagline}</small></span>
+                  <span className="shortcut">{activeDemoId === d.id ? '●' : ''}</span>
+                </button>
+              ))}
+              <div className="menu-sep" />
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('open-village-square'); }}>
+                <span className="left">Village Square (the scene.x3d, CC BY 4.0)</span>
+              </button>
             </div>
           )}
         </div>

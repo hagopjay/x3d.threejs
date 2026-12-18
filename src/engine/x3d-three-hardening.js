@@ -25,6 +25,22 @@
   // ---------------------------------------------------------------------------
   // 1. Frame-loop guard
   // ---------------------------------------------------------------------------
+
+  // Frame hooks: demos and plug-ins register `fn(timeSeconds, dtSeconds)`; a hook that throws is dropped, the viewer carries on.
+  Body.prototype.addFrameHook = function (fn) {
+    if (!this._hooks) this._hooks = new Set();
+    this._hooks.add(fn);
+    return () => { this._hooks && this._hooks.delete(fn); };
+  };
+  Body.prototype.clearFrameHooks = function () { if (this._hooks) this._hooks.clear(); };
+  Body.prototype._runFrameHooks = function () {
+    const now = performance.now() / 1000, dt = this._hookT ? Math.min(0.1, now - this._hookT) : 0.016;
+    this._hookT = now;
+    for (const fn of [...this._hooks]) {
+      try { fn(now, dt); } catch (e) { this._hooks.delete(fn); console.warn('[x3d.threejs] a frame hook failed and was removed:', e); }
+    }
+  };
+
   const frame0 = Body.prototype.frame;
   Body.prototype.frame = function () {
     if (this._disposed) return;
@@ -32,6 +48,7 @@
     try {
       frame0.call(this);
       this._frameErrStreak = 0;
+      if (this._hooks && this._hooks.size) this._runFrameHooks();
     } catch (e) {
       this._frameErrors = (this._frameErrors || 0) + 1;
       this._frameErrStreak = (this._frameErrStreak || 0) + 1;

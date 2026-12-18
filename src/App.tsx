@@ -6,6 +6,9 @@ import { filesFromDataTransfer } from './bridge/assets';
 import { InputError, x3dXmlToJson } from './bridge/formats';
 import { getEngineGlobals } from './bridge/engineLoader';
 import { loadZooIndex, loadZooScene } from './bridge/zoo';
+import { DemoController } from './demos/controller';
+import { DEMOS, demoById } from './demos/registry';
+import { DemoPanel } from './components/DemoPanel';
 import {
   DEFAULT_ACCOUTREMENTS,
   DEFAULT_PREFS,
@@ -73,9 +76,9 @@ const EMPTY_TELEMETRY: SceneTelemetry = {
 };
 
 /** ?url=…  ?sample=id  ?zoo=Box.x3d  (also after #) */
-function readLaunchParams(): { url?: string; sample?: string; zoo?: string } {
+function readLaunchParams(): { url?: string; sample?: string; zoo?: string; demo?: string; all: URLSearchParams } {
   const p = new URLSearchParams(window.location.search || window.location.hash.replace(/^#/, ''));
-  return { url: p.get('url') || undefined, sample: p.get('sample') || undefined, zoo: p.get('zoo') || undefined };
+  return { url: p.get('url') || undefined, sample: p.get('sample') || undefined, zoo: p.get('zoo') || undefined, demo: p.get('demo') || undefined, all: p };
 }
 
 export const App: React.FC = () => {
@@ -83,6 +86,10 @@ export const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const runtimeRef = useRef<X3DThreeStudioRuntime | null>(null);
+  const demoRef = useRef<DemoController | null>(null);
+  const savedAccRef = useRef<ThreeAccoutrements | null>(null);
+  const [demoId, setDemoId] = useState('');
+  const [demoPanel, setDemoPanel] = useState(true);
 
   const [prefs, setPrefs] = useState<StudioPreferences>(() => loadSaved(PREFS_KEY, DEFAULT_PREFS, ['camera']));
   const [acc, setAcc] = useState<ThreeAccoutrements>(() => ({ ...loadSaved(ACC_KEY, DEFAULT_ACCOUTREMENTS), gizmoMode: 'none' }));
@@ -155,7 +162,20 @@ export const App: React.FC = () => {
     notify(`${what}: ${e?.message || String(e)}`, true, e?.hint);
   }, [notify]);
 
+  /** a demo borrows the render look; leaving it gives the user's own look back */
+  const leaveDemo = useCallback(() => {
+    if (!demoRef.current?.getState().def) return;
+    demoRef.current.close();
+    setDemoId('');
+    const saved = savedAccRef.current;
+    savedAccRef.current = null;
+    if (saved) { setAcc(saved); runtimeRef.current?.applyAccoutrements(saved); }
+    if (runtimeRef.current?.body) runtimeRef.current.body.autoOrbit = false;
+    setAutoOrbitState(false);
+  }, []);
+
   const openSource = useCallback(async (src: SourceDescriptor, label?: string) => {
+    leaveDemo();
     const rt = runtimeRef.current;
     if (!rt) return;
     setBusy(label || `Opening ${src.name}…`);
@@ -169,7 +189,7 @@ export const App: React.FC = () => {
     } finally {
       setBusy('');
     }
-  }, [applyLoad, notify, reportError]);
+  }, [applyLoad, notify, reportError, leaveDemo]);
 
   const openSample = useCallback((id: string) => {
     const s = SAMPLE_SCENES.find((x) => x.id === id);
@@ -239,7 +259,16 @@ export const App: React.FC = () => {
         runtimeRef.current = rt;
         rt.xrSupport().then((s) => alive && setXr(s)).catch(() => {});
         const lp = readLaunchParams();
-        if (lp.url) await openUrl(lp.url);
+        if (lp.demo && demoById(lp.demo)) {
+          const over: Record<string, any> = {};
+          const d = demoById(lp.demo)!;
+          for (const c of d.controls) {
+            const raw = lp.all.get(c.id); if (raw == null) continue;
+            over[c.id] = c.type === 'range' ? +raw : c.type === 'toggle' ? raw !== '0' && raw !== 'false' : raw;
+          }
+          await openDemo(lp.demo, over);
+        }
+        else if (lp.url) await openUrl(lp.url);
         else if (lp.zoo) await openZoo({ file: lp.zoo.replace(/[^\w.-]/g, ''), title: lp.zoo.replace(/\.x3d$/, '') } as ZooEntry);
         else openSample(SAMPLE_SCENES.some((s) => s.id === lp.sample) ? lp.sample! : SAMPLE_SCENES[0].id);
       } catch (err: any) {
@@ -275,6 +304,32 @@ export const App: React.FC = () => {
       return next;
     });
   }, []);
+
+  const openDemo = useCallback(async (id: string, over: Record<string, any> = {}) => {
+    const def = demoById(id);
+    const rt = runtimeRef.current;
+    if (!def || !rt) return;
+    if (!demoRef.current) {
+      demoRef.current = new DemoController(
+        () => runtimeRef.current,
+        (patch) => setAcc((prev) => { const next = { ...prev, ...patch }; runtimeRef.current?.applyAccoutrements(next); return next; }),
+        (m) => notify(m),
+        (res, name) => applyLoad(res, ''),
+      );
+    }
+    if (!savedAccRef.current) savedAccRef.current = acc;
+    setShowLeft(false); setShowRight(false);
+    setBusy(`Building ${def.title}…`);
+    try {
+      setActiveSampleId('');
+      setSceneTitle(def.title);
+      setLaunchSource(`demo=${id}`);
+      await demoRef.current.open(def, over);
+      setDemoId(id); setDemoPanel(true);
+      const rt2 = runtimeRef.current; if (rt2) { setViewpoints(rt2.getViewpoints()); setTelemetry(rt2.getTelemetry()); }
+    } catch (err) { reportError(`Could not build ${def.title}`, err); }
+    finally { setBusy(''); }
+  }, [acc, applyLoad, notify, reportError]);
 
   const handleToggleRenderBackend = useCallback((mode: RenderBackend) => {
     const rt = runtimeRef.current;
@@ -342,6 +397,13 @@ export const App: React.FC = () => {
         case 'open-url': setUrlOpen(true); return;
         case 'open-zoo': setZooOpen(true); return;
         case 'open-folder': folderInputRef.current?.click(); return;
+        case 'open-village-square': {
+          const { default: xml } = await import('./demos/assets/village-square.x3d?raw');
+          setLaunchSource('');
+          await openSource({ name: 'Village Square (scene.x3d)', xml, trusted: false });
+          notify('Village Square: the characters and music live in an assets/ folder that was not included. Drop that folder on the viewer to see them.');
+          return;
+        }
         case 'notes': setNotesOpen(true); return;
         case 'shortcuts': setKeysOpen(true); return;
         case 'export-x3d-source': downloadBlob(new Blob([rt.sourceXml], { type: 'model/x3d+xml' }), base + '.x3d'); return;
@@ -526,6 +588,9 @@ export const App: React.FC = () => {
           backend={telemetry.backend} fps={telemetry.fps} ptSamples={telemetry.ptSamples} ptTargetSamples={telemetry.ptTargetSamples}
           xr={xr} recording={telemetry.recording} touring={telemetry.touring} dirty={telemetry.dirty}
           onSelectSample={openSample}
+          demos={DEMOS.map((d) => ({ id: d.id, title: d.title, glyph: d.glyph, tagline: d.tagline }))}
+          activeDemoId={demoId}
+          onOpenDemo={(id) => void openDemo(id)}
           onOpenFile={() => fileInputRef.current?.click()}
           onSaveX3D={handleSaveX3D}
           onOpenSource={() => setSourceModalOpen(true)}
@@ -582,6 +647,15 @@ export const App: React.FC = () => {
           }}
         >
           <div ref={hostRef} className="canvas-host" />
+
+          {demoId && demoRef.current && demoPanel && (
+            <ErrorBoundary label="The demo panel">
+              <DemoPanel ctl={demoRef.current} getHost={() => demoRef.current!.getHost()} onClose={() => setDemoPanel(false)} />
+            </ErrorBoundary>
+          )}
+          {demoId && !demoPanel && (
+            <button className="demo-reopen" onClick={() => setDemoPanel(true)}>⚙ Demo controls</button>
+          )}
 
           <div className="scene-title-pill">
             <span style={{ fontWeight: 600, color: '#f8fafc', fontSize: 11.5 }}>{sceneTitle}</span>
