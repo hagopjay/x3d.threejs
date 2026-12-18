@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.0.0 (18 Dec 2026): x3d.threejs
+
+First release as a standalone repository, from the X3D-Three 4.1 Studio bundle of 9 Dec 2026. Engine: x3d.loom `8d7079c` (three.js bridge body, shared reader, X3DUOM 4.1 catalogue, x3d.export writer and walkThree), three.js r187.
+
+### Fixed
+- **Catalogue hydration typed every X3D 4.1 field as an SFString** (it read `fspec.type` from `[type, access, default]` arrays, and used access codes the reader does not use). Nodes the 4.0 reader lacked, and 4.1 fields such as `TriangleSet.tangent`, now carry their real types and defaults. Found by the new write/re-parse census test (the sample's `Tangent` was dropped).
+- **One exception in a frame froze the viewer for good** (the core loop is `frame(); requestAnimationFrame(loop)`). Frames are now guarded, errors reported once, and a scene that throws 120 frames running has its TimeSensors paused.
+- **Replaced worlds were never released**: their ROUTE graph, tickers and sounds stayed alive after each load. `BR.disposeWorld` now runs once the new world is live.
+- **DEF table treated as an object** (it is a `Map`): captured viewpoints and renamed DEFs were invisible to ROUTEs and the SAI.
+- Disposing the body left canvas listeners, the ResizeObserver and the WebGL context behind (React StrictMode doubled them). The runtime now owns its canvas and removes it.
+- Relative URLs ignored the file's base (resolver was `(u) => u`).
+- `applyNavigation` crashed with no world loaded; the path tracer frame opened an event cascade without draining it.
+- Shadow cameras (fixed 18 m box) and the grid (fixed 24 m) now follow the scene bounds.
+- A failed parse no longer tears down the scene on screen.
+
+### Added
+- Open X3D JSON (`.x3dj`/`.json`), glTF/GLB (meshopt), OBJ+MTL, STL, PLY, FBX, 3MF, USDZ (converted to X3D through walkThree + X3DWriter, with a loss list), `.zip` bundles, folders and multi-file drops with relative textures/Inlines resolved, `?url=`, `?sample=`, `?zoo=`, paste a URL or X3D text.
+- Save writes the original bytes until the scene is edited; export X3D from the three.js scene, X3D JSON, GLB, glTF, OBJ, STL, PLY, USDZ; PNG at 1x/2x/4x; WebM recording and an 8 s turntable.
+- GTAO ambient occlusion, selection outline, depth of field, SMAA; viewpoint tour; WebXR VR/AR (experimental, not tried on a headset).
+- Node Zoo: 247 one-node scenes from the x3d.loom bridge fixtures with their three.js status.
+- Scene notes and the bridge's fidelity preflight in one dialog; keyboard shortcut sheet; error boundaries; startup and context-loss screens; persisted look settings.
+- Script trust banner, XML entity guard, size limits (see SECURITY.md).
+- Unit tests (vitest), browser tests (Playwright on SwiftShader), CI, GitHub Pages deploy, single-file build.

@@ -53,6 +53,17 @@ export interface ThreeAccoutrements {
   clayMode: boolean;
   boundingBoxes: boolean;
   gizmoMode: GizmoMode;
+  /** Ground-truth ambient occlusion (GTAOPass). */
+  ao: boolean;
+  aoIntensity: number;
+  /** Outline of the selected node (OutlinePass). */
+  outline: boolean;
+  /** Depth of field (BokehPass); focus 0 = follow the orbit centre. */
+  dof: boolean;
+  dofAperture: number;
+  dofFocus: number;
+  /** SMAA anti-aliasing (replaces FXAA when on). */
+  smaa: boolean;
 }
 
 export interface X3DNodeRecord {
@@ -76,7 +87,7 @@ export interface X3DRouteRecord {
 export interface X3DWorld {
   children: X3DNodeRecord[];
   nodes: X3DNodeRecord[];
-  defs: Record<string, X3DNodeRecord>;
+  defs: Map<string, X3DNodeRecord>;
   routes: X3DRouteRecord[];
   warnings: string[];
 }
@@ -107,6 +118,24 @@ export interface SceneTelemetry {
   catalogueNodes: number;
   bridgedSpecs: number;
   warnings: string[];
+  frameErrors: number;
+  recording: boolean;
+  touring: boolean;
+  dirty: boolean;
+}
+
+export interface FidelityDiagnostic {
+  code: string;
+  type: string;
+  message: string;
+  [k: string]: unknown;
+}
+
+export interface FidelityReport {
+  summary: string;
+  diagnostics: FidelityDiagnostic[];
+  types?: Array<{ type: string; count: number; status?: string }>;
+  parserWarnings?: string[];
 }
 
 export interface SampleScene {
@@ -163,4 +192,11 @@ export const DEFAULT_ACCOUTREMENTS: ThreeAccoutrements = {
   clayMode: false,
   boundingBoxes: false,
   gizmoMode: 'none',
+  ao: false,
+  aoIntensity: 1,
+  outline: true,
+  dof: false,
+  dofAperture: 2,
+  dofFocus: 0,
+  smaa: false,
 };

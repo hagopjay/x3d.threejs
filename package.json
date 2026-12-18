@@ -1,15 +1,38 @@
 {
-  "name": "x3d-three-studio",
-  "private": true,
+  "name": "x3d.threejs",
   "version": "1.0.0",
+  "description": "A standalone X3D 4.0/4.1 viewer and studio on three.js: reads X3D (XML, JSON, gzip) and glTF/OBJ/STL/PLY/FBX/3MF/USDZ, with a GPU path tracer, post-FX, WebXR, exports and a Node Zoo of 247 scenes.",
+  "private": true,
   "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "x3d",
+    "three.js",
+    "webgl",
+    "viewer",
+    "web3d",
+    "gltf",
+    "path-tracing",
+    "webxr"
+  ],
   "scripts": {
     "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "build:single": "npm run typecheck && SINGLE=1 vite build && node tools/finish-single.mjs",
+    "build:all": "npm run build && npm run build:single",
+    "preview": "vite preview --port 5176",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
     "extract": "node tools/extract-x3d-three-engine.mjs",
-    "build": "tsc --noEmit && vite build",
-    "build:single": "tsc --noEmit && vite build && cp dist/index.html ../x3d-three-studio.html"
+    "zoo": "node tools/build-zoo.mjs",
+    "sync-loom": "node tools/extract-x3d-three-engine.mjs && node tools/build-zoo.mjs"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -18,12 +41,16 @@
     "three-mesh-bvh": "0.9.18"
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
-    "@types/three": "^0.184.0",
+    "@types/three": "0.187.0",
     "@vitejs/plugin-react": "^4.5.0",
+    "happy-dom": "20.14.6",
+    "jsdom": "^26.1.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "vite-plugin-singlefile": "^2.1.0"
+    "vite-plugin-singlefile": "^2.1.0",
+    "vitest": "3.2.7"
   }
 }

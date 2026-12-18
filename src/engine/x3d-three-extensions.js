@@ -29,57 +29,40 @@
       R.PARSE.MFQuaternion = R.PARSE.MFRotation;
       R.PARSE.SFQuaternion = R.PARSE.SFRotation;
     }
-    const ACCESS = { initializeOnly: 'INIT', inputOnly: 'IN', outputOnly: 'OUT', inputOutput: 'IO' };
-    const DEF_CF = {
-      Appearance: 'appearance', Box: 'geometry', Sphere: 'geometry', Cone: 'geometry', Cylinder: 'geometry',
-      ElevationGrid: 'geometry', Extrusion: 'geometry', IndexedFaceSet: 'geometry', IndexedLineSet: 'geometry',
-      IndexedQuadSet: 'geometry', IndexedTriangleFanSet: 'geometry', IndexedTriangleSet: 'geometry',
-      IndexedTriangleStripSet: 'geometry', LineSet: 'geometry', PointSet: 'geometry', QuadSet: 'geometry',
-      TriangleFanSet: 'geometry', TriangleSet: 'geometry', TriangleStripSet: 'geometry', Text: 'geometry',
-      NurbsPatchSurface: 'geometry', NurbsTrimmedSurface: 'geometry', NurbsSweptSurface: 'geometry', NurbsSwungSurface: 'geometry',
-      Rectangle2D: 'geometry', TriangleSet2D: 'geometry', Circle2D: 'geometry', Disk2D: 'geometry', Arc2D: 'geometry', ArcClose2D: 'geometry', Polyline2D: 'geometry', Polypoint2D: 'geometry',
-      Material: 'material', PhysicalMaterial: 'material', UnlitMaterial: 'material', TwoSidedMaterial: 'material',
-      ImageTexture: 'texture', PixelTexture: 'texture', MovieTexture: 'texture', MultiTexture: 'texture',
-      ComposedCubeMapTexture: 'texture', GeneratedCubeMapTexture: 'texture', ImageCubeMapTexture: 'texture',
-      ImageTexture3D: 'texture', ComposedTexture3D: 'texture', PixelTexture3D: 'texture', RenderedTexture: 'texture',
-      TextureTransform: 'textureTransform', MultiTextureTransform: 'textureTransform', TextureTransform3D: 'textureTransform', TextureTransformMatrix3D: 'textureTransform',
-      TextureProperties: 'textureProperties', LineProperties: 'lineProperties', FillProperties: 'fillProperties', PointProperties: 'pointProperties',
-      Coordinate: 'coord', CoordinateDouble: 'coord', GeoCoordinate: 'coord',
-      Color: 'color', ColorRGBA: 'color', Normal: 'normal', Tangent: 'tangent',
-      TextureCoordinate: 'texCoord', TextureCoordinate3D: 'texCoord', TextureCoordinate4D: 'texCoord', TextureCoordinateGenerator: 'texCoord', MultiTextureCoordinate: 'texCoord',
-      FogCoordinate: 'fogCoord', FontStyle: 'fontStyle', ScreenFontStyle: 'fontStyle',
-      ComposedShader: 'shaders', PackagedShader: 'shaders', ProgramShader: 'shaders', ShaderPart: 'parts', ShaderProgram: 'programs',
-      HAnimJoint: 'children', HAnimSegment: 'children', HAnimSite: 'children', HAnimDisplacer: 'displacers',
-      MetadataBoolean: 'metadata', MetadataDouble: 'metadata', MetadataFloat: 'metadata', MetadataInteger: 'metadata', MetadataSet: 'metadata', MetadataString: 'metadata',
-      PointEmitter: 'emitter', ConeEmitter: 'emitter', VolumeEmitter: 'emitter', PolylineEmitter: 'emitter', SurfaceEmitter: 'emitter', ExplosionEmitter: 'emitter',
-      ForcePhysicsModel: 'physics', WindPhysicsModel: 'physics', BoundedPhysicsModel: 'physics',
-      RigidBody: 'bodies', CollidableShape: 'collider', CollisionSpace: 'colliders',
-      Sound: 'children', SpatialSound: 'children', AudioClip: 'source', BufferAudioSource: 'children',
-    };
+    // The catalogue stores each field as [type, accessType, default-as-X3D-text]; the reader's tables use
+    // [type, 'io' | 'in' | 'out' | 'init', parsed default]. (The first studio build read fspec.type / fspec.accessType,
+    // which do not exist, so every hydrated field became an SFString; fixed in x3d.threejs 1.0.)
+    const ACCESS = { initializeOnly: 'init', inputOnly: 'in', outputOnly: 'out', inputOutput: 'io' };
+    const SKIP = new Set(['DEF', 'USE', 'IS', 'class', 'id', 'style']);
     const parseDefaultVal = (ftype, raw) => {
-      if (raw === undefined || raw === null) {
+      if (ftype === 'SFNode') return null;
+      if (ftype === 'MFNode') return [];
+      if (raw === undefined || raw === null || raw === 'NULL') {
         if (ftype.startsWith('MF')) return [];
         if (ftype === 'SFBool') return false;
-        if (ftype === 'SFInt32') return 0;
-        if (ftype === 'SFFloat' || ftype === 'SFDouble' || ftype === 'SFTime') return 0;
         if (ftype === 'SFString') return '';
-        if (ftype === 'SFNode') return null;
-        return [];
+        if (/^SF(Int32|Float|Double|Time)$/.test(ftype)) return 0;
+        return R.PARSE[ftype] ? R.PARSE[ftype]('') : null;
       }
-      if (Array.isArray(raw)) return raw.slice();
-      return raw;
+      const p = R.PARSE[ftype] || R.PARSE[ftype.replace(/d$/, 'f')] || (ftype.startsWith('MF') ? R.PARSE.MFFloat : null);
+      try { return p ? p(String(raw)) : raw; } catch { return raw; }
+    };
+    const fieldDef = (fspec) => {
+      const [ft, acc, raw] = Array.isArray(fspec) ? fspec : [fspec.type, fspec.accessType, fspec.default];
+      return [ft || 'SFString', ACCESS[acc] || 'io', parseDefaultVal(ft || 'SFString', raw)];
     };
     for (const [nodeName, spec] of Object.entries(CAT.nodes)) {
       if (!R.CONTAINER[nodeName]) {
-        R.CONTAINER[nodeName] = spec.cf || spec.defaultContainerField || DEF_CF[nodeName] || 'children';
+        R.CONTAINER[nodeName] = spec.cf || DEF_CF[nodeName] || 'children';
       }
-      if (R.DEFS[nodeName]) continue;
+      const known = R.DEFS[nodeName];
+      if (known) {
+        // add the X3D 4.1 fields the reader's 4.0 table lacks (TriangleSet.tangent, Appearance.alphaMode ...), never replace one it has
+        for (const [fn, fspec] of Object.entries(spec.fields || {})) if (!SKIP.has(fn) && !(fn in known)) known[fn] = fieldDef(fspec);
+        continue;
+      }
       const defs = {};
-      for (const [fn, fspec] of Object.entries(spec.fields || {})) {
-        const ft = fspec.type || 'SFString';
-        const acc = ACCESS[fspec.accessType] || 'IO';
-        defs[fn] = [ft, acc, parseDefaultVal(ft, fspec.default)];
-      }
+      for (const [fn, fspec] of Object.entries(spec.fields || {})) if (!SKIP.has(fn)) defs[fn] = fieldDef(fspec);
       R.DEFS[nodeName] = defs;
     }
     if (R.FLAT && !R.FLAT['GaussianSplats.positions']) {

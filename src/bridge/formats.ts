@@ -1,0 +1,401 @@
+// Input formats: sniffing, size limits, gzip, X3D JSON encoding -> XML, and the three.js-loadable model formats
+// (glTF/GLB, OBJ+MTL, STL, PLY, FBX, 3MF, USDZ) turned into X3D through x3d.export's walkThree + X3DWriter.
+
+export type InputKind =
+  | 'x3d'      // X3D XML encoding (.x3d, .xml)
+  | 'x3dz'     // gzip-compressed X3D XML
+  | 'x3dj'     // X3D JSON encoding (.x3dj, .json)
+  | 'vrml'     // ClassicVRML (.x3dv, .wrl): recognised, not supported
+  | 'gltf' | 'glb' | 'obj' | 'stl' | 'ply' | 'fbx' | '3mf' | 'usdz'
+  | 'zip'
+  | 'unknown';
+
+export const MODEL_KINDS: InputKind[] = ['gltf', 'glb', 'obj', 'stl', 'ply', 'fbx', '3mf', 'usdz'];
+export const SCENE_EXTENSIONS = ['.x3d', '.x3dz', '.x3dj', '.json', '.xml', '.gz', '.gltf', '.glb', '.obj', '.stl', '.ply', '.fbx', '.3mf', '.usdz', '.zip', '.x3dv', '.wrl', '.x3dvz', '.wrz'];
+
+/** Hard limits for files a user hands the viewer (the engine applies its own to Inline: 32 MB, 128 MB unzipped). */
+export const LIMITS = {
+  maxInputBytes: 512 * 1024 * 1024,
+  maxUnzippedBytes: 1024 * 1024 * 1024,
+  maxZipEntries: 20000,
+};
+
+export class InputError extends Error {
+  constructor(message: string, public readonly hint?: string) {
+    super(message);
+    this.name = 'InputError';
+  }
+}
+
+export function extOf(name: string): string {
+  const clean = name.split(/[?#]/)[0].toLowerCase();
+  const i = clean.lastIndexOf('.');
+  return i >= 0 ? clean.slice(i) : '';
+}
+
+export function sniffKind(name: string, head: Uint8Array): InputKind {
+  const ext = extOf(name);
+  const b = head;
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
+    return ext === '.3mf' ? '3mf' : ext === '.usdz' ? 'usdz' : 'zip';
+  }
+  if (b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b) return ext === '.x3dvz' || ext === '.wrz' ? 'vrml' : 'x3dz';
+  if (b.length >= 4 && b[0] === 0x67 && b[1] === 0x6c && b[2] === 0x54 && b[3] === 0x46) return 'glb'; // "glTF"
+  const text = new TextDecoder().decode(b.subarray(0, Math.min(b.length, 2048))).replace(/^\uFEFF/, '').trimStart();
+  if (text.startsWith('#X3D') || text.startsWith('#VRML')) return 'vrml';
+  if (text.startsWith('<')) return 'x3d';
+  if (text.startsWith('{')) {
+    if (/"X3D"\s*:/.test(text)) return 'x3dj';
+    if (/"asset"\s*:/.test(text) || ext === '.gltf') return 'gltf';
+    return ext === '.json' || ext === '.x3dj' ? 'x3dj' : 'unknown';
+  }
+  if (text.startsWith('solid') && ext === '.stl') return 'stl';
+  if (text.startsWith('ply')) return 'ply';
+  if (text.startsWith('Kaydara FBX Binary') || ext === '.fbx') return 'fbx';
+  switch (ext) {
+    case '.x3d': case '.xml': return 'x3d';
+    case '.x3dz': return 'x3dz';
+    case '.x3dj': case '.json': return 'x3dj';
+    case '.x3dv': case '.wrl': return 'vrml';
+    case '.gltf': return 'gltf';
+    case '.glb': return 'glb';
+    case '.obj': return 'obj';
+    case '.stl': return 'stl';
+    case '.ply': return 'ply';
+    case '.3mf': return '3mf';
+    case '.usdz': return 'usdz';
+    case '.zip': return 'zip';
+  }
+  if (/^(v|vn|vt|f|o|g|mtllib|usemtl)\s/m.test(text)) return 'obj';
+  return 'unknown';
+}
+
+/** gunzip with an output cap, so a small hostile .x3dz cannot fill memory. */
+export async function gunzipLimited(bytes: Uint8Array, max = LIMITS.maxUnzippedBytes): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined' || typeof Blob === 'undefined' || typeof (Blob.prototype as any).stream !== 'function') {
+    const { gunzipSync } = await import('fflate');
+    const out = gunzipSync(bytes);
+    if (out.length > max) throw new InputError(`The unzipped file is larger than ${fmtBytes(max)}.`);
+    return out;
+  }
+  const reader = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      throw new InputError(`The unzipped file is larger than ${fmtBytes(max)}; not opened.`);
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+export function decodeText(bytes: Uint8Array): string {
+  // UTF-16 with a BOM is rare but legal XML
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  return new TextDecoder().decode(bytes).replace(/^\uFEFF/, '');
+}
+
+export function fmtBytes(n: number): string {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+/** Reject a document type declaration with entity declarations: the reader needs none, and they are the billion-laughs vector. */
+export function guardXml(xml: string): string {
+  const head = xml.slice(0, 64 * 1024);
+  if (/<!DOCTYPE[^>]*\[[\s\S]*?<!ENTITY/i.test(head)) {
+    throw new InputError('This file declares XML entities in its DOCTYPE, which X3D does not need; it was not opened.', 'Remove the internal DTD subset ( [ <!ENTITY ...> ] ) from the DOCTYPE.');
+  }
+  return xml;
+}
+
+// ---------------------------------------------------------------------------------------------
+// X3D JSON encoding (ISO/IEC 19776-5) -> X3D XML encoding
+// ---------------------------------------------------------------------------------------------
+const xmlAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;');
+const mfString = (a: unknown[]) => a.map((s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(' ');
+
+function attrValue(key: string, v: unknown): string {
+  if (Array.isArray(v)) {
+    if (v.every((x) => typeof x === 'string')) return mfString(v);
+    return v.map((x) => (Array.isArray(x) ? x.join(' ') : typeof x === 'boolean' ? String(x) : String(x))).join(' ');
+  }
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') throw new InputError(`X3D JSON: attribute ${key} holds an object.`);
+  return String(v);
+}
+
+function jsonElement(name: string, body: any, containerField: string | null, out: string[], depth: number): void {
+  if (depth > 1000) throw new InputError('X3D JSON: nested more than 1000 deep.');
+  if (name === '#comment' || name.startsWith('#comment')) {
+    const c = Array.isArray(body) ? body.join(' ') : String(body);
+    out.push('<!--' + c.replace(/--/g, '- -') + '-->');
+    return;
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new InputError(`X3D JSON: <${name}> is not an object.`);
+  }
+  const attrs: string[] = [];
+  const kids: string[] = [];
+  let text: string | null = null;
+  if (containerField && containerField !== 'children') attrs.push(`containerField="${xmlAttr(containerField)}"`);
+  for (const [k, v] of Object.entries(body)) {
+    if (k.startsWith('@')) {
+      attrs.push(`${k.slice(1)}="${xmlAttr(attrValue(k, v))}"`);
+    } else if (k.startsWith('-')) {
+      const cf = k.slice(1);
+      const list = Array.isArray(v) ? v : [v];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        for (const [childName, childBody] of Object.entries(item)) jsonElement(childName, childBody, cf, kids, depth + 1);
+      }
+    } else if (k === '#sourceCode' || k === '#sourceText') {
+      text = Array.isArray(v) ? v.join('\n') : String(v);
+    } else if (k.startsWith('#comment')) {
+      jsonElement('#comment', v, null, kids, depth + 1);
+    } else if (Array.isArray(v)) {
+      // statements: meta, component, unit, field, fieldValue, connect, ROUTE, IMPORT, EXPORT, ProtoDeclare ...
+      for (const item of v) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const keys = Object.keys(item);
+          if (keys.length === 1 && /^[A-Z#]/.test(keys[0]) && typeof item[keys[0]] === 'object' && !keys[0].startsWith('@')) jsonElement(keys[0], item[keys[0]], null, kids, depth + 1);
+          else jsonElement(k, item, null, kids, depth + 1);
+        }
+      }
+    } else if (v && typeof v === 'object') {
+      jsonElement(k, v, null, kids, depth + 1);
+    }
+  }
+  const open = '<' + name + (attrs.length ? ' ' + attrs.join(' ') : '');
+  if (!kids.length && text === null) { out.push(open + '/>'); return; }
+  out.push(open + '>');
+  if (text !== null) out.push('<![CDATA[' + text.replace(/]]>/g, ']]]]><![CDATA[>') + ']]>');
+  out.push(...kids);
+  out.push('</' + name + '>');
+}
+
+export function x3dJsonToXml(jsonText: string): string {
+  let doc: any;
+  try { doc = JSON.parse(jsonText); } catch (e: any) { throw new InputError('X3D JSON does not parse: ' + (e?.message || e)); }
+  const root = doc && doc.X3D;
+  if (!root || typeof root !== 'object') throw new InputError('X3D JSON: there is no top-level "X3D" object.');
+  const body: any = {};
+  for (const [k, v] of Object.entries(root)) if (k !== 'encoding' && k !== 'JSON schema' && k !== '$schema') body[k] = v;
+  if (!body['@version']) body['@version'] = '4.0';
+  if (!body['@profile']) body['@profile'] = 'Full';
+  const out: string[] = ['<?xml version="1.0" encoding="UTF-8"?>'];
+  jsonElement('X3D', body, null, out, 0);
+  return out.join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+// three.js model formats -> X3D
+// ---------------------------------------------------------------------------------------------
+export interface ModelImportResult {
+  xml: string;
+  losses: string[];
+  stats: { meshes: number; triangles: number; materials: number; animations: number };
+}
+
+export async function importModelAsX3D(
+  kind: InputKind,
+  bytes: Uint8Array,
+  name: string,
+  resolve: (u: string) => string,
+): Promise<ModelImportResult> {
+  const THREE = await import('three');
+  const G = globalThis as any;
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((u: string) => resolve(u));
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  let object: any;
+  let animations = 0;
+  const losses: string[] = [];
+  switch (kind) {
+    case 'gltf':
+    case 'glb': {
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      const { MeshoptDecoder } = await import('three/examples/jsm/libs/meshopt_decoder.module.js');
+      const loader = new GLTFLoader(manager);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      const gltf: any = await new Promise((res, rej) => loader.parse(kind === 'glb' ? buf : decodeText(bytes), '', res, rej));
+      object = gltf.scene;
+      animations = (gltf.animations || []).length;
+      if (animations) losses.push(`${animations} glTF animation clip(s) not converted (x3d.anim can bake them into TimeSensor + interpolators)`);
+      break;
+    }
+    case 'obj': {
+      const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js');
+      const text = decodeText(bytes);
+      const loader = new OBJLoader(manager);
+      const mtl = /^mtllib\s+(.+)$/m.exec(text);
+      if (mtl) {
+        try {
+          const { MTLLoader } = await import('three/examples/jsm/loaders/MTLLoader.js');
+          const url = resolve(mtl[1].trim());
+          if (url !== mtl[1].trim() || /^(blob|data|https?):/.test(url)) {
+            const mats = await new MTLLoader(manager).loadAsync(url);
+            mats.preload();
+            loader.setMaterials(mats);
+          } else losses.push(`OBJ material library ${mtl[1].trim()} not provided; drop it together with the .obj`);
+        } catch (e: any) { losses.push('OBJ material library did not load: ' + (e?.message || e)); }
+      }
+      object = loader.parse(text);
+      break;
+    }
+    case 'stl': {
+      const { STLLoader } = await import('three/examples/jsm/loaders/STLLoader.js');
+      const geo = new STLLoader(manager).parse(buf);
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      const hasColor = !!geo.attributes.color;
+      object = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9c3cf, roughness: 0.55, metalness: 0.1, vertexColors: hasColor }));
+      object.name = name.replace(/\.[^.]+$/, '');
+      break;
+    }
+    case 'ply': {
+      const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js');
+      const geo = new PLYLoader(manager).parse(buf);
+      const hasColor = !!geo.attributes.color;
+      if (geo.index || (geo.attributes.position.count % 3 === 0 && geo.attributes.normal)) {
+        if (!geo.attributes.normal) geo.computeVertexNormals();
+        object = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: hasColor ? 0xffffff : 0xb9c3cf, vertexColors: hasColor, roughness: 0.6 }));
+      } else {
+        object = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.01, vertexColors: hasColor }));
+      }
+      object.name = name.replace(/\.[^.]+$/, '');
+      break;
+    }
+    case 'fbx': {
+      const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js');
+      object = new FBXLoader(manager).parse(buf, '');
+      animations = (object.animations || []).length;
+      if (animations) losses.push(`${animations} FBX animation clip(s) not converted`);
+      break;
+    }
+    case '3mf': {
+      const { ThreeMFLoader } = await import('three/examples/jsm/loaders/3MFLoader.js');
+      object = new ThreeMFLoader(manager).parse(buf);
+      object.rotation.x = -Math.PI / 2; // 3MF is Z-up
+      break;
+    }
+    case 'usdz': {
+      const { USDZLoader } = await import('three/examples/jsm/loaders/USDZLoader.js');
+      object = (new USDZLoader(manager) as any).parse(buf);
+      break;
+    }
+    default:
+      throw new InputError(`Not a model format: ${kind}`);
+  }
+  // Skinned meshes: walkThree reads rest geometry. Record it.
+  let meshes = 0, triangles = 0, skinned = 0;
+  const mats = new Set<any>();
+  object.updateMatrixWorld(true);
+  object.traverse((o: any) => {
+    if (o.isSkinnedMesh) skinned++;
+    if (o.isMesh) {
+      meshes++;
+      const g = o.geometry;
+      triangles += g.index ? g.index.count / 3 : (g.attributes.position?.count || 0) / 3;
+      for (const m of [].concat(o.material)) mats.add(m);
+    }
+  });
+  if (skinned) losses.push(`${skinned} skinned mesh(es) written in their bind pose (no HAnim skin conversion)`);
+  const scene = new THREE.Scene();
+  scene.add(object);
+  scene.updateMatrixWorld(true);
+  const walked = G.X3DWalkThree.walkThree({ THREE, scene, root: scene, convention: 'physical' });
+  // A model has no lights or viewpoint of its own: the viewer's headlight and Fit view take over.
+  const out = G.X3DWriter.write(walked.ir, { generator: 'x3d.threejs import (' + kind + ')' });
+  const meta = `<WorldInfo title="${xmlAttr(name)}" info='"Imported from ${xmlAttr(name)} (${kind.toUpperCase()}) by x3d.threejs"'/>`;
+  const xml = String(out.xml).replace(/<Scene>/, '<Scene>\n    ' + meta);
+  return {
+    xml,
+    losses: [...losses, ...(walked.losses || []), ...(out.losses || [])],
+    stats: { meshes, triangles: Math.round(triangles), materials: mats.size, animations },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// X3D XML encoding -> X3D JSON encoding (typed by the X3DUOM 4.1 catalogue)
+// ---------------------------------------------------------------------------------------------
+const STATEMENTS = new Set(['meta', 'component', 'unit', 'field', 'fieldValue', 'connect', 'IS', 'ProtoInterface', 'ProtoBody', 'ROUTE', 'IMPORT', 'EXPORT']);
+
+function splitMFString(s: string): string[] {
+  const out: string[] = [];
+  const re = /"((?:[^"\\]|\\.)*)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) out.push(m[1].replace(/\\(.)/g, '$1'));
+  return out.length || !s.trim() ? out : [s];
+}
+
+function typedValue(type: string | undefined, raw: string): unknown {
+  if (!type) return raw;
+  if (type === 'MFString') return splitMFString(raw);
+  if (type === 'SFString') return raw;
+  if (type === 'SFBool') return raw.trim() === 'true' || raw.trim() === 'TRUE';
+  if (type === 'MFBool') return raw.trim().split(/[\s,]+/).filter(Boolean).map((x) => x === 'true' || x === 'TRUE');
+  if (/^(SF|MF)(Int32|Float|Double|Time|Vec|Color|Rotation|Matrix|Image|Quaternion)/.test(type)) {
+    const nums = raw.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+    if (/^SF(Int32|Float|Double|Time)$/.test(type)) return nums[0] ?? 0;
+    return nums;
+  }
+  return raw;
+}
+
+export function x3dXmlToJson(xml: string, catalogue: any): string {
+  const doc = new DOMParser().parseFromString(guardXml(xml), 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new InputError('The XML does not parse.');
+  const root = doc.documentElement;
+  if (root.nodeName !== 'X3D') throw new InputError('The root element is not <X3D>.');
+  const nodes = (catalogue && catalogue.nodes) || {};
+  const convert = (el: Element, fieldDefs?: Record<string, string>): any => {
+    const C = nodes[el.nodeName];
+    const out: any = {};
+    for (const a of Array.from(el.attributes)) {
+      if (a.name === 'containerField' || a.name.startsWith('xmlns') || a.name.includes(':')) continue;
+      const t = C && C.fields[a.name] ? C.fields[a.name][0] : fieldDefs ? fieldDefs[a.name] : undefined;
+      out['@' + a.name] = a.name === 'DEF' || a.name === 'USE' ? a.value : typedValue(t, a.value);
+    }
+    if (el.nodeName === 'fieldValue' && fieldDefs && out['@name'] && out['@value'] !== undefined) {
+      out['@value'] = typedValue(fieldDefs[out['@name']], String(el.getAttribute('value')));
+    }
+    if (el.nodeName === 'field' && out['@value'] !== undefined && out['@type']) out['@value'] = typedValue(String(out['@type']), String(el.getAttribute('value')));
+    const localFields: Record<string, string> = {};
+    for (const c of Array.from(el.children)) if (c.nodeName === 'field') localFields[c.getAttribute('name') || ''] = c.getAttribute('type') || '';
+    for (const child of Array.from(el.childNodes)) {
+      if (child.nodeType === 8) { (out['#comment'] ||= []).push((child as Comment).data.trim()); continue; }
+      if (child.nodeType === 4 || (child.nodeType === 3 && /\S/.test(child.nodeValue || '') && /^(Script|ShaderPart|ShaderProgram)$/.test(el.nodeName))) {
+        (out['#sourceCode'] ||= []).push(...String(child.nodeValue).split('\n'));
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const ce = child as Element;
+      const name = ce.nodeName;
+      if (el.nodeName === 'head' || STATEMENTS.has(name) && name !== 'ROUTE' || name === 'ProtoDeclare' && el.nodeName !== 'Scene') {
+        if (name === 'ProtoInterface' || name === 'ProtoBody' || name === 'IS') { out[name] = convert(ce, localFields); continue; }
+        (out[name] ||= []).push(convert(ce, name === 'fieldValue' ? protoFieldTypes(ce) : localFields));
+        continue;
+      }
+      const cf = ce.getAttribute('containerField') || (nodes[name] ? nodes[name].cf : 'children') || 'children';
+      const key = '-' + (name === 'ROUTE' || name === 'ProtoDeclare' || name === 'ExternProtoDeclare' || name === 'ProtoInstance' && !ce.getAttribute('containerField') ? (el.nodeName === 'Scene' || el.nodeName === 'ProtoBody' ? 'children' : cf) : cf);
+      (out[key] ||= []).push({ [name]: convert(ce, name === 'ProtoInstance' ? undefined : localFields) });
+    }
+    return out;
+  };
+  const protoFieldTypes = (_fv: Element): Record<string, string> => ({});
+  const body = convert(root);
+  const json = { X3D: { encoding: 'UTF-8', $schema: 'https://www.web3d.org/specifications/x3d-4.0-JSONSchema.autogenerated.json', ...body } };
+  return JSON.stringify(json, null, 1);
+}

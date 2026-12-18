@@ -1,0 +1,392 @@
+// x3d.threejs hardening + extras layer. Loaded after x3d-three-extensions.js.
+// Nothing in the extracted x3d.loom files (x3d-three-core.js, x3d-catalogue.js, x3d-writer.js, x3d-walk-three.js) is edited:
+// every change here wraps a Body method, so a re-extraction from x3d.loom keeps working.
+//
+// 1. Frame-loop guard: an exception inside one frame no longer kills requestAnimationFrame for good (it did: the core loop is
+//    `frame(); requestAnimationFrame(loop)`, so one throw froze the viewer). Errors are counted, reported once per message.
+// 2. Disposal: a disposed Body ignores ResizeObserver fits and frames; the WebGL context is released.
+// 3. Path-tracer frames drain the event queue they open (begin() without drain() let events pile up).
+// 4. Shadow cameras and the ground grid follow the scene's bounds instead of a fixed 18 m box / 24 m grid.
+// 5. Extra post-FX: ground-truth ambient occlusion (GTAO), selection outline, depth of field (Bokeh), SMAA.
+// 6. Capture: high-resolution PNG, WebM turntable/live recording.
+// 7. Export of the drawn scene: GLB, glTF, OBJ, STL, PLY, USDZ (AR Quick Look).
+// 8. WebXR (immersive-vr / immersive-ar) through renderer.setAnimationLoop, with the bound Viewpoint as the XR origin.
+// 9. Cinematic camera moves: orbit turntable path, "fly-through" across every Viewpoint.
+
+(function (G) {
+  const THREE = G.THREE;
+  const JSM = G.THREE_JSM || {};
+  const Body = G.Body;
+  const R = G.__R;
+  if (!THREE || !Body || !R) throw new Error('x3d-three-hardening: load after x3d-three-core.js and x3d-three-extensions.js');
+
+  const isAid = (o) => { for (let p = o; p; p = p.parent) { if (p.userData && (p.userData.aid || p.userData.sky)) return true; } return false; };
+
+  // ---------------------------------------------------------------------------
+  // 1. Frame-loop guard
+  // ---------------------------------------------------------------------------
+  const frame0 = Body.prototype.frame;
+  Body.prototype.frame = function () {
+    if (this._disposed) return;
+    if (this._xrActive && !this._inXRFrame) return;   // the XR session drives frames through setAnimationLoop
+    try {
+      frame0.call(this);
+      this._frameErrStreak = 0;
+    } catch (e) {
+      this._frameErrors = (this._frameErrors || 0) + 1;
+      this._frameErrStreak = (this._frameErrStreak || 0) + 1;
+      const msg = 'frame error: ' + String((e && e.message) || e).slice(0, 240);
+      if (!this._frameErrSeen) this._frameErrSeen = new Set();
+      if (!this._frameErrSeen.has(msg)) {
+        this._frameErrSeen.add(msg);
+        console.error('[x3d.threejs]', e);
+        this.note(msg);
+        this.opts.onFrameError && this.opts.onFrameError(e, this._frameErrors);
+      }
+      // A scene that throws every frame is cut off from the event cascade after 120 consecutive failures, the drawing goes on.
+      if (this._frameErrStreak === 120) {
+        this.note('the scene threw in 120 frames in a row; its TimeSensors were paused so the view stays usable');
+        for (const ts of this.timeSensors || []) ts.f.enabled = false;
+      }
+      try { R.events.drain(); } catch { /* the queue is left as is */ }
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 2. Disposal
+  // ---------------------------------------------------------------------------
+  const fit0 = Body.prototype.fit;
+  Body.prototype.fit = function () { if (this._disposed || !this.renderer) return; fit0.call(this); };
+  const dispose0 = Body.prototype.dispose;
+  Body.prototype.dispose = function () {
+    if (this._disposed) return;
+    this._disposed = true;
+    try { this.endXR && this.endXR(); } catch { /* ignore */ }
+    try { this.stopRecording && this.stopRecording(); } catch { /* ignore */ }
+    for (const p of Object.values(this._extraPasses || {})) { try { p && p.dispose && p.dispose(); } catch { /* ignore */ } }
+    dispose0.call(this);
+    try { this.renderer && this.renderer.forceContextLoss(); } catch { /* ignore */ }
+    this.renderer = null;
+  };
+
+  // applyNavigation reads this.world: with no world loaded (start-up, after a failed load) the headlight is simply on.
+  const applyNavigation0 = Body.prototype.applyNavigation;
+  Body.prototype.applyNavigation = function () {
+    if (!this.world) { if (this.headlight) this.headlight.visible = true; return; }
+    applyNavigation0.call(this);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 3. Path-tracer frame: drain what it begins
+  // ---------------------------------------------------------------------------
+  const frame1 = Body.prototype.frame;
+  Body.prototype.frame = function () {
+    frame1.call(this);
+    if (this._ptActive && this.world) { try { R.events.drain(); } catch { /* ignore */ } }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 4. Bounds-aware shadows and grid
+  // ---------------------------------------------------------------------------
+  Body.prototype.sceneBounds = function () {
+    const box = this.computeSceneBox ? this.computeSceneBox() : new THREE.Box3();
+    if (box.isEmpty() || !isFinite(box.min.x) || !isFinite(box.max.x)) return null;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    return { box, sphere };
+  };
+  const applyAcc0 = Body.prototype.applyAccoutrements;
+  Body.prototype.applyAccoutrements = function (acc) {
+    applyAcc0.call(this, acc);
+    if (!this.renderer) return;
+    const b = this.sceneBounds();
+    if (b) {
+      const r = Math.min(Math.max(b.sphere.radius, 0.5), 5000), c = b.sphere.center;
+      for (const l of this.lights || []) {
+        if (!l || !l.castShadow || !l.shadow) continue;
+        if (l.isDirectionalLight) {
+          const sc = l.shadow.camera;
+          sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r;
+          const lp = l.getWorldPosition(new THREE.Vector3()), dist = lp.distanceTo(c);
+          sc.near = Math.max(0.05, dist - r * 1.5); sc.far = dist + r * 1.5;
+          sc.updateProjectionMatrix();
+          l.shadow.bias = -0.0004; l.shadow.normalBias = r * 0.002;
+        } else if (l.isSpotLight) {
+          l.shadow.camera.far = Math.max(l.shadow.camera.far, r * 4); l.shadow.camera.updateProjectionMatrix();
+        }
+      }
+      if (acc.showGrid && this._gridHelper) {
+        const size = Math.pow(10, Math.ceil(Math.log10(Math.max(r * 2.4, 1))));
+        if (this._gridHelper.userData.size !== size) {
+          this._gridHelper.removeFromParent(); this._gridHelper.geometry.dispose(); [].concat(this._gridHelper.material).forEach((m) => m.dispose());
+          const g = new THREE.GridHelper(size, 20, 0x3b82f6, 0x1e293b); g.name = '__studio-grid'; g.userData.aid = true; g.userData.size = size;
+          g.traverse((o) => { o.userData.aid = true; });
+          this.scene.add(g); this._gridHelper = g;
+        }
+        this._gridHelper.position.set(0, b.box.min.y - r * 0.0005, 0);
+        this._gridHelper.visible = true;
+      }
+    }
+    this._applyExtraPasses(acc);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 5. Extra post-FX passes
+  // ---------------------------------------------------------------------------
+  Body.prototype._ensureExtraPasses = function () {
+    if (this._extraPasses || !this.composer) return this._extraPasses;
+    const c = this.composer, w = this.canvas.clientWidth || 640, h = this.canvas.clientHeight || 480, P = this._passes;
+    const xp = {};
+    const idx = (p) => c.passes.indexOf(p);
+    if (JSM.GTAOPass) {
+      xp.gtao = new JSM.GTAOPass(this.scene, this.cam, w, h);
+      xp.gtao.enabled = false;
+      c.insertPass(xp.gtao, idx(P.renderPass) + 1);
+    }
+    if (JSM.OutlinePass) {
+      xp.outline = new JSM.OutlinePass(new THREE.Vector2(w, h), this.scene, this.cam, []);
+      xp.outline.edgeStrength = 4; xp.outline.edgeThickness = 1.2; xp.outline.edgeGlow = 0.4; xp.outline.pulsePeriod = 0;
+      xp.outline.visibleEdgeColor.set(0x38bdf8); xp.outline.hiddenEdgeColor.set(0x1e3a5f);
+      xp.outline.enabled = false;
+      c.insertPass(xp.outline, idx(P.gradePass || P.outputPass));
+    }
+    if (JSM.BokehPass) {
+      xp.bokeh = new JSM.BokehPass(this.scene, this.cam, { focus: 10, aperture: 0.002, maxblur: 0.008 });
+      xp.bokeh.enabled = false;
+      c.insertPass(xp.bokeh, idx(P.outputPass));
+    }
+    if (JSM.SMAAPass) {
+      xp.smaa = new JSM.SMAAPass();
+      xp.smaa.enabled = false;
+      c.addPass(xp.smaa);
+    }
+    this._extraPasses = xp;
+    this.fit();
+    return xp;
+  };
+  Body.prototype._applyExtraPasses = function (acc) {
+    const xp = this._ensureExtraPasses();
+    if (!xp) return;
+    if (xp.gtao) { xp.gtao.enabled = !!acc.ao; if (acc.ao) xp.gtao.blendIntensity = acc.aoIntensity ?? 1; }
+    if (xp.outline) xp.outline.enabled = !!acc.outline && xp.outline.selectedObjects.length > 0;
+    if (xp.bokeh) {
+      xp.bokeh.enabled = !!acc.dof;
+      const u = xp.bokeh.uniforms;
+      if (u) { u.aperture.value = (acc.dofAperture ?? 2) * 0.001; u.maxblur.value = 0.01; }
+      this._dofAuto = acc.dofFocus == null || acc.dofFocus <= 0;
+      if (!this._dofAuto && u) u.focus.value = acc.dofFocus;
+    }
+    if (xp.smaa) {
+      xp.smaa.enabled = !!acc.smaa;
+      if (acc.smaa && this._passes && this._passes.fxaaPass) this._passes.fxaaPass.enabled = false;
+    }
+  };
+  Body.prototype.setOutlineTargets = function (objs) {
+    const xp = this._ensureExtraPasses();
+    if (!xp || !xp.outline) return;
+    xp.outline.selectedObjects = (objs || []).filter(Boolean);
+    xp.outline.enabled = !!(this._acc && this._acc.outline) && xp.outline.selectedObjects.length > 0;
+  };
+  Body.prototype.objectsOfNode = function (node) {
+    if (!node) return [];
+    const recs = (this.recs && this.recs.get(node.id)) || (this.rec.get(node.id) ? [this.rec.get(node.id)] : []);
+    return recs.map((r) => r && r.tn).filter((o) => o && o.isObject3D && o !== this.root);
+  };
+  const fit2 = Body.prototype.fit;
+  Body.prototype.fit = function () {
+    fit2.call(this);
+    if (!this._extraPasses || !this.renderer) return;
+    const w = this.canvas.clientWidth || 640, h = this.canvas.clientHeight || 480, pr = this.renderer.getPixelRatio();
+    for (const p of Object.values(this._extraPasses)) if (p && p.setSize) p.setSize(w * pr, h * pr);
+  };
+  const applyCamera0 = Body.prototype.applyCamera;
+  Body.prototype.applyCamera = function () {
+    applyCamera0.call(this);
+    const xp = this._extraPasses;
+    if (!xp) return;
+    if (xp.gtao && xp.gtao.camera !== this.cam) {
+      xp.gtao.camera = this.cam;
+      xp.gtao.gtaoMaterial.defines.PERSPECTIVE_CAMERA = this.cam.isPerspectiveCamera ? 1 : 0; xp.gtao.gtaoMaterial.needsUpdate = true;
+      if (xp.gtao.pdMaterial) { xp.gtao.pdMaterial.defines.PERSPECTIVE_CAMERA = this.cam.isPerspectiveCamera ? 1 : 0; xp.gtao.pdMaterial.needsUpdate = true; }
+      xp.gtao.depthRenderMaterial.defines.PERSPECTIVE_CAMERA = this.cam.isPerspectiveCamera ? 1 : 0; xp.gtao.depthRenderMaterial.needsUpdate = true;
+    }
+    if (xp.outline) xp.outline.renderCamera = this.cam;
+    if (xp.bokeh) xp.bokeh.camera = this.cam;
+  };
+  const renderAll0 = Body.prototype.renderAll;
+  Body.prototype.renderAll = function () {
+    const xp = this._extraPasses;
+    if (xp && xp.bokeh && xp.bokeh.enabled && this.pose && xp.bokeh.uniforms) {
+      const u = xp.bokeh.uniforms;
+      u.nearClip.value = this.cam.near; u.farClip.value = this.cam.far;
+      if (this._dofAuto) { const p = this.pose.pos, c = this.pose.center; u.focus.value = Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]); }
+    }
+    if (xp && xp.gtao && xp.gtao.enabled && this.cam) { xp.gtao.camera = this.cam; }
+    renderAll0.call(this);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 6. Capture
+  // ---------------------------------------------------------------------------
+  // Renders one frame at `scale` x the canvas size (capped at 8192 px) with the current pipeline and returns a PNG Blob.
+  Body.prototype.screenshot = async function (scale = 1, opts = {}) {
+    const r = this.renderer;
+    if (!r) throw new Error('renderer is gone');
+    const size = r.getSize(new THREE.Vector2()), pr0 = r.getPixelRatio();
+    const maxSide = r.capabilities.maxTextureSize || 8192;
+    const want = Math.min(scale * pr0, Math.max(1, Math.floor(Math.min(8192, maxSide) / Math.max(size.x, size.y))));
+    const changed = Math.abs(want - pr0) > 1e-6 && !this._ptActive;
+    if (changed) { r.setPixelRatio(want); this.fit(); }
+    try {
+      if (!this._ptActive) { this.updateView(); this.renderAll(); }
+      const blob = await new Promise((res, rej) => this.canvas.toBlob((b) => (b ? res(b) : rej(new Error('canvas.toBlob returned nothing'))), opts.type || 'image/png', opts.quality));
+      return blob;
+    } finally {
+      if (changed) { r.setPixelRatio(pr0); this.fit(); }
+    }
+  };
+  // WebM recording of the canvas. Returns a Promise that resolves with the Blob when stopRecording() is called or `seconds` pass.
+  Body.prototype.startRecording = function (opts = {}) {
+    if (this._rec) throw new Error('already recording');
+    if (typeof MediaRecorder === 'undefined' || !this.canvas.captureStream) throw new Error('this browser cannot record a canvas');
+    const fps = opts.fps || 60, stream = this.canvas.captureStream(fps);
+    const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    const mimeType = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+    const rec = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: opts.bitrate || 12e6 } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise((res) => { rec.onstop = () => { stream.getTracks().forEach((t) => t.stop()); res(new Blob(chunks, { type: mimeType || 'video/webm' })); }; });
+    rec.start(250);
+    this._rec = { rec, done, mimeType };
+    if (opts.seconds) this._recTimer = setTimeout(() => this.stopRecording(), opts.seconds * 1000);
+    if (opts.turntable) { this._recOrbitWas = this.autoOrbit; this.autoOrbit = true; }
+    return done;
+  };
+  Body.prototype.stopRecording = function () {
+    if (!this._rec) return null;
+    clearTimeout(this._recTimer);
+    const { rec, done } = this._rec;
+    this._rec = null;
+    if (this._recOrbitWas !== undefined) { this.autoOrbit = this._recOrbitWas; this._recOrbitWas = undefined; }
+    if (rec.state !== 'inactive') rec.stop();
+    return done;
+  };
+  Body.prototype.isRecording = function () { return !!this._rec; };
+
+  // ---------------------------------------------------------------------------
+  // 7. Export of the drawn scene (engine state, studio aids left out)
+  // ---------------------------------------------------------------------------
+  // A clean copy of the X3D root: aids, the sky sphere and screen-space helpers removed, clay overrides undone, matrices baked.
+  Body.prototype.exportableRoot = function () {
+    if (!this.root) throw new Error('no scene is loaded');
+    const restore = [];
+    for (const [o, m] of (this._claySaved || new Map()).entries()) { restore.push([o, o.material]); o.material = m; }
+    try {
+      this.scene.updateMatrixWorld(true);
+      const out = new THREE.Group(); out.name = (this.world && this.world.title) || 'x3d-scene';
+      this.root.traverse((o) => {
+        if (o === this.root || !(o.isMesh || o.isLine || o.isPoints) || isAid(o)) return;
+        if (o.userData && (o.userData.isGaussianSplat || o.userData.wide || o.userData.hatchOf)) return;
+        let vis = true; for (let p = o; p; p = p.parent) if (!p.visible) { vis = false; break; }
+        if (!vis || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+        const c = o.clone(false); c.matrixAutoUpdate = false; c.matrix.copy(o.matrixWorld); c.matrix.decompose(c.position, c.quaternion, c.scale); c.matrixAutoUpdate = true;
+        if (o.material && !Array.isArray(o.material) && (o.material.isShaderMaterial || o.material.isRawShaderMaterial)) c.material = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+        c.name = o.name || (o.userData && o.userData.shape && o.userData.shape.def) || o.type;
+        out.add(c);
+      });
+      return out;
+    } finally {
+      for (const [o, m] of restore) o.material = m;
+    }
+  };
+  Body.prototype.exportAs = async function (format) {
+    const root = this.exportableRoot();
+    const f = String(format).toLowerCase();
+    if (f === 'glb' || f === 'gltf') {
+      if (!JSM.GLTFExporter) throw new Error('GLTFExporter not loaded');
+      const res = await new JSM.GLTFExporter().parseAsync(root, { binary: f === 'glb', onlyVisible: true, maxTextureSize: 4096 });
+      return f === 'glb' ? new Blob([res], { type: 'model/gltf-binary' }) : new Blob([JSON.stringify(res, null, 1)], { type: 'model/gltf+json' });
+    }
+    if (f === 'obj') return new Blob([new JSM.OBJExporter().parse(root)], { type: 'text/plain' });
+    if (f === 'stl') return new Blob([new JSM.STLExporter().parse(root, { binary: true })], { type: 'model/stl' });
+    if (f === 'ply') {
+      const data = await new Promise((res) => new JSM.PLYExporter().parse(root, res, { binary: true }));
+      return new Blob([data], { type: 'application/octet-stream' });
+    }
+    if (f === 'usdz') {
+      // USDZExporter wants MeshStandardMaterial; Phong/Lambert/Basic are converted for the copy
+      root.traverse((o) => {
+        if (!o.isMesh) { if (o.parent && (o.isLine || o.isPoints)) o.visible = false; return; }
+        const m = o.material; if (!m || m.isMeshStandardMaterial) return;
+        o.material = new THREE.MeshStandardMaterial({ color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1), map: m.map || null, emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0, 0, 0), roughness: 0.6, metalness: 0, transparent: !!m.transparent, opacity: m.opacity ?? 1, side: m.side });
+      });
+      const data = await new JSM.USDZExporter().parseAsync(root);
+      return new Blob([data], { type: 'model/vnd.usdz+zip' });
+    }
+    throw new Error('unknown export format ' + format);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 8. WebXR
+  // ---------------------------------------------------------------------------
+  Body.prototype.xrSupport = async function () {
+    const xr = typeof navigator !== 'undefined' && navigator.xr;
+    if (!xr || !xr.isSessionSupported) return { vr: false, ar: false };
+    const [vr, ar] = await Promise.all([xr.isSessionSupported('immersive-vr').catch(() => false), xr.isSessionSupported('immersive-ar').catch(() => false)]);
+    return { vr, ar };
+  };
+  Body.prototype.enterXR = async function (mode = 'immersive-vr') {
+    if (!navigator.xr) throw new Error('WebXR is not available in this browser');
+    if (this._ptActive) this.setPathTracer(false);
+    const r = this.renderer;
+    const session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] });
+    r.xr.enabled = true;
+    r.xr.setReferenceSpaceType('local-floor');
+    // The bound viewpoint is the XR origin: the camera sits in a rig placed at the viewpoint's position and heading (yaw only, so the floor stays level).
+    const p = this.pose, q = new THREE.Quaternion(p.q[0], p.q[1], p.q[2], p.q[3]);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q); const yaw = Math.atan2(-fwd.x, -fwd.z);
+    const rig = new THREE.Group(); rig.name = '__xr-rig'; rig.userData.aid = true;
+    rig.position.set(p.pos[0], p.pos[1] - 1.6, p.pos[2]); rig.rotation.set(0, yaw, 0);
+    this.scene.add(rig);
+    this._xrCamParent = this.cam.parent; rig.add(this.cam);
+    this._xrRig = rig; this._xrActive = true;
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    await r.xr.setSession(session);
+    r.setAnimationLoop(() => { this._inXRFrame = true; try { this.frame(); } finally { this._inXRFrame = false; } });
+    session.addEventListener('end', () => this.endXR(true));
+    return session;
+  };
+  Body.prototype.endXR = function (fromEvent) {
+    if (!this._xrActive) return;
+    const r = this.renderer;
+    this._xrActive = false;
+    if (r) {
+      r.setAnimationLoop(null);
+      if (!fromEvent && r.xr.getSession()) r.xr.getSession().end().catch(() => {});
+      r.xr.enabled = false;
+    }
+    if (this._xrRig) { (this._xrCamParent || this.scene).add(this.cam); this._xrRig.removeFromParent(); this._xrRig = null; }
+    this.applyCamera();
+    if (!this._disposed) { const loop = () => { this.frame(); this._raf = requestAnimationFrame(loop); }; loop(); }
+  };
+  // In XR the composer cannot draw per-eye: the renderer draws straight.
+  const renderAll1 = Body.prototype.renderAll;
+  Body.prototype.renderAll = function () {
+    if (this._xrActive && this.renderer && !this._ptActive) { this.renderer.render(this.scene, this.cam); return; }
+    renderAll1.call(this);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 9. Cinematic tour: visit every viewpoint in turn, dwelling `dwell` seconds on each.
+  // ---------------------------------------------------------------------------
+  Body.prototype.startTour = function (viewpoints, dwell = 3.5) {
+    this.stopTour();
+    const list = (viewpoints || []).filter(Boolean);
+    if (list.length < 2) return false;
+    let i = Math.max(0, list.indexOf(this.bound));
+    const step = () => { i = (i + 1) % list.length; this.bindViewpoint(list[i], true); this._tourTimer = setTimeout(step, dwell * 1000); };
+    this._tourTimer = setTimeout(step, 400);
+    return true;
+  };
+  Body.prototype.stopTour = function () { if (this._tourTimer) { clearTimeout(this._tourTimer); this._tourTimer = 0; return true; } return false; };
+  Body.prototype.touring = function () { return !!this._tourTimer; };
+})(typeof window !== 'undefined' ? window : globalThis);

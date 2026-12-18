@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head><meta name="title" content="UnlitMaterialColor.x3d"/><meta name="description" content="UnlitMaterial on geometry with a Color node: the colours replace emissiveColor (19775-1 12.4.10), per face, per vertex and with transparency"/></head>
+  <Scene>
+    <Viewpoint position="0 0 8"/>
+    <Shape><Appearance><UnlitMaterial DEF="Faces" emissiveColor="0.2 0.2 1"/></Appearance>
+      <IndexedFaceSet colorPerVertex="false" coordIndex="0 1 2 3 -1 5 4 1 0 -1"><Coordinate point="-3.5 0 0 -1.5 0 0 -1.5 2 0 -3.5 2 0 -1.5 -2 0 -3.5 -2 0"/><Color color="1 0.5 0, 0 1 0.5"/></IndexedFaceSet></Shape>
+    <Shape><Appearance><UnlitMaterial emissiveColor="1 0 0"/></Appearance>
+      <IndexedFaceSet coordIndex="0 1 2 3 -1"><Coordinate point="-0.75 -1 0 0.75 -1 0 0.75 1 0 -0.75 1 0"/><Color color="0.9 0.9 0.2, 0.9 0.9 0.2, 0.9 0.9 0.2, 0.9 0.9 0.2"/></IndexedFaceSet></Shape>
+    <Shape><Appearance><UnlitMaterial emissiveColor="0.5 0.5 0.5" transparency="0.5"/></Appearance>
+      <IndexedFaceSet colorPerVertex="false" coordIndex="0 1 2 3 -1"><Coordinate point="1.5 -1 0 3.5 -1 0 3.5 1 0 1.5 1 0"/><Color color="0.2 0.8 1"/></IndexedFaceSet></Shape>
+  </Scene>
+</X3D>

@@ -438,6 +438,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <button className={`tool-chip ${acc.sharpen ? 'active' : ''}`} style={{ padding: '0 6px' }} onClick={() => onUpdateAcc({ sharpen: !acc.sharpen })}>Shp</button>
                 </div>
               </div>
+              <div className="ctrl-row">
+                <span className="ctrl-label">AO / Outline / SMAA</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button className={`tool-chip ${acc.ao ? 'active' : ''}`} style={{ padding: '0 6px' }} title="Ground-truth ambient occlusion" onClick={() => onUpdateAcc({ ao: !acc.ao })}>AO</button>
+                  <button className={`tool-chip ${acc.outline ? 'active' : ''}`} style={{ padding: '0 6px' }} title="Outline the selected node" onClick={() => onUpdateAcc({ outline: !acc.outline })}>Out</button>
+                  <button className={`tool-chip ${acc.smaa ? 'active' : ''}`} style={{ padding: '0 6px' }} title="SMAA anti-aliasing (replaces FXAA)" onClick={() => onUpdateAcc({ smaa: !acc.smaa })}>SMAA</button>
+                </div>
+              </div>
+              {acc.ao && (
+                <div className="ctrl-row">
+                  <span className="ctrl-label">AO Strength ({acc.aoIntensity.toFixed(2)})</span>
+                  <input type="range" min={0} max={2} step={0.05} value={acc.aoIntensity} className="ctrl-slider" onChange={(e) => onUpdateAcc({ aoIntensity: parseFloat(e.target.value) })} />
+                </div>
+              )}
+              <div className="ctrl-row">
+                <span className="ctrl-label">Depth of Field</span>
+                <input type="checkbox" checked={acc.dof} onChange={(e) => onUpdateAcc({ dof: e.target.checked })} />
+              </div>
+              {acc.dof && (
+                <>
+                  <div className="ctrl-row">
+                    <span className="ctrl-label">Aperture ({acc.dofAperture.toFixed(1)})</span>
+                    <input type="range" min={0.2} max={10} step={0.1} value={acc.dofAperture} className="ctrl-slider" onChange={(e) => onUpdateAcc({ dofAperture: parseFloat(e.target.value) })} />
+                  </div>
+                  <div className="ctrl-row">
+                    <span className="ctrl-label">Focus ({acc.dofFocus > 0 ? acc.dofFocus.toFixed(1) + ' m' : 'orbit centre'})</span>
+                    <input type="range" min={0} max={60} step={0.25} value={acc.dofFocus} className="ctrl-slider" onChange={(e) => onUpdateAcc({ dofFocus: parseFloat(e.target.value) })} />
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Environment IBL & Lighting */}

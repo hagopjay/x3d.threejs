@@ -5,13 +5,13 @@ import '../engine/x3d-writer.js';
 import '../engine/x3d-walk-three.js';
 import '../engine/x3d-three-core.js';
 import '../engine/x3d-three-extensions.js';
+import '../engine/x3d-three-hardening.js';
 
 const G = globalThis as any;
 
 export function ensureEngineLoaded(): Promise<void> {
-  if (!G.Body || !G.__R || !G.X3DWriter || !G.X3DCAT || !G.X3DWalkThree) {
-    return Promise.reject(new Error('Failed to register X3D-Three engine globals'));
-  }
+  const missing = ['Body', '__R', 'X3DWriter', 'X3DCAT', 'X3DWalkThree', 'X3DSAI'].filter((k) => !G[k]);
+  if (missing.length) return Promise.reject(new Error('X3D engine globals missing: ' + missing.join(', ')));
   return Promise.resolve();
 }
 

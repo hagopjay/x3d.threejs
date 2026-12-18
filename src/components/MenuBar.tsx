@@ -16,6 +16,15 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Link2,
+  LayoutGrid,
+  Image as ImageIcon,
+  Video,
+  Glasses,
+  Route,
+  Package,
+  FileCode2,
+  Keyboard,
 } from 'lucide-react';
 import type {
   GizmoMode,
@@ -57,9 +66,21 @@ interface MenuBarProps {
   onToggleOrtho: () => void;
   onToggleRenderBackend: (mode: RenderBackend) => void;
   onUpdateAcc: (patch: Partial<ThreeAccoutrements>) => void;
+  onAction: (action: StudioAction) => void;
+  xr: { vr: boolean; ar: boolean };
+  recording: boolean;
+  touring: boolean;
+  dirty: boolean;
 }
 
-type MenuKey = 'file' | 'view' | 'nav' | 'three' | null;
+export type StudioAction =
+  | 'open-url' | 'open-zoo' | 'open-folder' | 'shortcuts' | 'notes'
+  | 'export-x3d-source' | 'export-x3d-edited' | 'export-x3d-walk' | 'export-x3dj'
+  | 'export-glb' | 'export-gltf' | 'export-obj' | 'export-stl' | 'export-ply' | 'export-usdz'
+  | 'shot-1' | 'shot-2' | 'shot-4' | 'record-turntable' | 'record-toggle'
+  | 'tour-toggle' | 'xr-vr' | 'xr-ar' | 'copy-link';
+
+type MenuKey = 'file' | 'view' | 'nav' | 'three' | 'capture' | null;
 
 export const MenuBar: React.FC<MenuBarProps> = ({
   samples,
@@ -93,6 +114,11 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   onToggleOrtho,
   onToggleRenderBackend,
   onUpdateAcc,
+  onAction,
+  xr,
+  recording,
+  touring,
+  dirty,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -120,7 +146,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       <div className="menubar-left">
         <div className="brand-pill">
           <Box size={13} className="text-emerald-400" />
-          <span>X3D 4.1 · THREE.JS</span>
+          <span>x3d.threejs</span>
         </div>
 
         {/* FILE MENU */}
@@ -135,12 +161,43 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           {openMenu === 'file' && (
             <div className="menu-dropdown">
               <button className="menu-item" onClick={() => { setOpenMenu(null); onOpenFile(); }}>
-                <span className="left"><FolderOpen size={13} /> Open .x3d / .x3dz…</span>
+                <span className="left"><FolderOpen size={13} /> Open file(s)…</span>
                 <span className="shortcut">Ctrl+O</span>
               </button>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('open-folder'); }}>
+                <span className="left"><FolderOpen size={13} /> Open folder…</span>
+                <span className="shortcut"></span>
+              </button>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('open-url'); }}>
+                <span className="left"><Link2 size={13} /> Open URL…</span>
+                <span className="shortcut">Ctrl+L</span>
+              </button>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('open-zoo'); }}>
+                <span className="left"><LayoutGrid size={13} /> Node Zoo (247 scenes)…</span>
+                <span className="shortcut">Z</span>
+              </button>
+              <div className="menu-sep" />
               <button className="menu-item" onClick={() => { setOpenMenu(null); onSaveX3D(); }}>
-                <span className="left"><Download size={13} /> Export Canonical X3D…</span>
+                <span className="left"><Download size={13} /> Save X3D{dirty ? ' (edited)' : ''}</span>
                 <span className="shortcut">Ctrl+S</span>
+              </button>
+              <div className="menu-section-title">Export as</div>
+              {([
+                ['export-x3d-walk', 'X3D from the three.js scene (walkThree)'],
+                ['export-x3dj', 'X3D JSON encoding (.x3dj)'],
+                ['export-glb', 'glTF binary (.glb)'],
+                ['export-gltf', 'glTF (.gltf)'],
+                ['export-usdz', 'USDZ (AR Quick Look)'],
+                ['export-obj', 'Wavefront OBJ'],
+                ['export-stl', 'STL (3D printing)'],
+                ['export-ply', 'PLY'],
+              ] as Array<[StudioAction, string]>).map(([a, label]) => (
+                <button key={a} className="menu-item" onClick={() => { setOpenMenu(null); onAction(a); }}>
+                  <span className="left"><Package size={13} /> {label}</span>
+                </button>
+              ))}
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('copy-link'); }}>
+                <span className="left"><Link2 size={13} /> Copy link to this scene</span>
               </button>
               <button className="menu-item" onClick={() => { setOpenMenu(null); onOpenSource(); }}>
                 <span className="left"><Code2 size={13} /> X3D Source &amp; Writer 4.1…</span>
@@ -304,6 +361,22 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 <span className="left"><Sparkles size={13} /> Bloom Post-FX</span>
                 <span className="shortcut">{acc.bloom ? 'On' : 'Off'}</span>
               </button>
+              <button className="menu-item" onClick={() => { onUpdateAcc({ ao: !acc.ao }); setOpenMenu(null); }}>
+                <span className="left"><Layers size={13} /> Ambient Occlusion (GTAO)</span>
+                <span className="shortcut">{acc.ao ? 'On' : 'Off'}</span>
+              </button>
+              <button className="menu-item" onClick={() => { onUpdateAcc({ dof: !acc.dof }); setOpenMenu(null); }}>
+                <span className="left"><Eye size={13} /> Depth of Field (Bokeh)</span>
+                <span className="shortcut">{acc.dof ? 'On' : 'Off'}</span>
+              </button>
+              <button className="menu-item" onClick={() => { onUpdateAcc({ outline: !acc.outline }); setOpenMenu(null); }}>
+                <span className="left">Selection Outline</span>
+                <span className="shortcut">{acc.outline ? 'On' : 'Off'}</span>
+              </button>
+              <button className="menu-item" onClick={() => { onUpdateAcc({ smaa: !acc.smaa }); setOpenMenu(null); }}>
+                <span className="left">SMAA Anti-aliasing</span>
+                <span className="shortcut">{acc.smaa ? 'On' : 'Off'}</span>
+              </button>
               <div className="menu-sep" />
               <div className="menu-section-title">Transform Gizmo</div>
               {(['none', 'position', 'rotation', 'scale'] as GizmoMode[]).map((gm) => (
@@ -312,6 +385,55 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   <span className="shortcut">{acc.gizmoMode === gm ? '●' : ''}</span>
                 </button>
               ))}
+            </div>
+          )}
+        </div>
+
+        {/* CAPTURE & EXPLORE MENU */}
+        <div className="menu-trigger">
+          <button
+            className={`menu-btn ${openMenu === 'capture' ? 'active' : ''}`}
+            onClick={() => setOpenMenu(openMenu === 'capture' ? null : 'capture')}
+            onMouseEnter={() => openMenu && setOpenMenu('capture')}
+          >
+            Capture
+          </button>
+          {openMenu === 'capture' && (
+            <div className="menu-dropdown">
+              <div className="menu-section-title">Screenshot (PNG)</div>
+              {([['shot-1', '1x'], ['shot-2', '2x'], ['shot-4', '4x poster']] as Array<[StudioAction, string]>).map(([a, l]) => (
+                <button key={a} className="menu-item" onClick={() => { setOpenMenu(null); onAction(a); }}>
+                  <span className="left"><ImageIcon size={13} /> Screenshot {l}</span>
+                  <span className="shortcut">{a === 'shot-1' ? 'P' : ''}</span>
+                </button>
+              ))}
+              <div className="menu-section-title">Video (WebM)</div>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('record-turntable'); }}>
+                <span className="left"><Video size={13} /> Record 8 s turntable</span>
+              </button>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('record-toggle'); }}>
+                <span className="left"><Video size={13} /> {recording ? 'Stop recording' : 'Start recording'}</span>
+                <span className="shortcut">{recording ? '● REC' : ''}</span>
+              </button>
+              <div className="menu-sep" />
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('tour-toggle'); }}>
+                <span className="left"><Route size={13} /> Viewpoint tour</span>
+                <span className="shortcut">{touring ? 'On' : 'T'}</span>
+              </button>
+              <button className="menu-item" disabled={!xr.vr} onClick={() => { setOpenMenu(null); onAction('xr-vr'); }}>
+                <span className="left"><Glasses size={13} /> Enter VR {xr.vr ? '' : '(no headset)'}</span>
+              </button>
+              <button className="menu-item" disabled={!xr.ar} onClick={() => { setOpenMenu(null); onAction('xr-ar'); }}>
+                <span className="left"><Glasses size={13} /> Enter AR {xr.ar ? '' : '(not available)'}</span>
+              </button>
+              <div className="menu-sep" />
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('notes'); }}>
+                <span className="left"><FileCode2 size={13} /> Scene notes &amp; fidelity report</span>
+              </button>
+              <button className="menu-item" onClick={() => { setOpenMenu(null); onAction('shortcuts'); }}>
+                <span className="left"><Keyboard size={13} /> Keyboard shortcuts</span>
+                <span className="shortcut">?</span>
+              </button>
             </div>
           )}
         </div>
@@ -368,8 +490,20 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           <Code2 size={12} /> XML
         </button>
 
-        <button className="tool-chip" title="Export X3D 4.0 / 4.1 File" onClick={onSaveX3D}>
-          <Download size={12} /> Save
+        <button className="tool-chip" title="Node Zoo: one scene for every X3D node (Z)" onClick={() => onAction('open-zoo')}>
+          <LayoutGrid size={12} /> Zoo
+        </button>
+
+        <button className="tool-chip" title="Screenshot (P)" onClick={() => onAction('shot-1')}>
+          <ImageIcon size={12} />
+        </button>
+
+        <button className={`tool-chip ${recording ? 'gold active' : ''}`} title={recording ? 'Stop recording' : 'Record video'} onClick={() => onAction('record-toggle')}>
+          <Video size={12} /> {recording ? 'REC' : ''}
+        </button>
+
+        <button className="tool-chip" title="Save X3D (Ctrl+S)" onClick={onSaveX3D}>
+          <Download size={12} /> Save{dirty ? '*' : ''}
         </button>
 
         <div className="backend-badge" title="Active Rendering Backend & Progress">
