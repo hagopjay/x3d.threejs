@@ -23,3 +23,11 @@ First release as a standalone repository, from the X3D-Three 4.1 Studio bundle o
 - Scene notes and the bridge's fidelity preflight in one dialog; keyboard shortcut sheet; error boundaries; startup and context-loss screens; persisted look settings.
 - Script trust banner, XML entity guard, size limits (see SECURITY.md).
 - Unit tests (vitest), browser tests (Playwright on SwiftShader), CI, GitHub Pages deploy, single-file build.
+
+## Demos
+
+- New **Demos** menu and `?demo=<id>` links (`fusion`, `giza`, `holiday`, plus any control id as a parameter, e.g. `?demo=fusion&machine=heliotron`).
+- **Fusion Field Lab**: tokamak, heliotron and quasi-helical stellarator from x3d.scivis, with ion comets on the exact field lines, plasma dust and a physics self-check panel.
+- **Khufu, stone by stone**: ~970k procedural stone splats on a relightable X3D Giza, with sun, construction, materials and a torch.
+- **Winter Village**: procedural X3D village with GPU snow, aurora, string lights, smoke and shooting stars. The original `scene.x3d` is under Demos (CC BY 4.0; its `assets/` folder and music must be dropped alongside).
+- Engine: `Body.addFrameHook` for plug-in per-frame updates.

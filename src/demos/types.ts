@@ -30,6 +30,8 @@ export interface DemoHost {
   add(obj: any): void;
   /** three.js objects behind the X3D nodes whose DEF matches */
   objects(re: RegExp): any[];
+  /** change a field of an X3D node by DEF (lights, materials…) */
+  setField(def: string, field: string, value: unknown): void;
   applyLook(patch: Partial<ThreeAccoutrements>): void;
   notify(msg: string): void;
 }

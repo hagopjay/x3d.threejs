@@ -53,6 +53,10 @@ export class DemoController {
         for (const [name, node] of defs) if (re.test(name)) out.push(...body.objectsOfNode(node));
         return out;
       },
+      setField: (def: string, field: string, value: unknown) => {
+        const node = (rt as any).world?.defs?.get(def);
+        if (node) rt.updateNodeField(node, field, value);
+      },
       applyLook: (p) => this.applyLook(p),
       notify: this.notify,
     };

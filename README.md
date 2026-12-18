@@ -80,3 +80,7 @@ npm test && npm run test:e2e
 Measured on SwiftShader (no GPU in the test rig), so no real-GPU timing is claimed. WebXR has not been tried on a headset. ClassicVRML is not read. Bridge-level gaps (MultiTexture stages, PointProperties sprites, MovieTexture, layer-local bindables and others) are listed per node in the Node Zoo and in the x3d.loom bridge README. Sound and event-only zoo scenes draw nothing on purpose.
 
 MIT licensed (see LICENSE). Engine files come from x3d.loom.
+
+## Demos
+
+Open the **Demos** menu, or use `?demo=fusion`, `?demo=giza`, `?demo=holiday`. Every control in the panel can also be set in the URL by its id. Fusion physics and generators come from x3d.scivis; Giza is inspired by the PolyXandria Giza page.
