@@ -84,3 +84,30 @@ MIT licensed (see LICENSE). Engine files come from x3d.loom.
 ## Demos
 
 Open the **Demos** menu, or use `?demo=fusion`, `?demo=giza`, `?demo=holiday`. Every control in the panel can also be set in the URL by its id. Fusion physics and generators come from x3d.scivis; Giza is inspired by the PolyXandria Giza page.
+
+## Embed it: `<x3d-three>`
+
+```html
+<script type="module" src="x3d-three.js"></script>
+<x3d-three src="scenes/demo.x3d" controls bloom tone="aces" env="studio" style="height:420px"></x3d-three>
+```
+
+Inline scenes work too: put `<script type="application/x3d+xml">…</script>` inside the element.
+Attributes: `src, tone, exposure, bloom, shadows, ao, smaa, env, autorotate, controls, trusted, loading=lazy, viewpoint`.
+Methods: `load(url)`, `loadXml(xml, name)`, `bindViewpoint(i)`, `screenshot(scale)`, `fit()`. Events: `load`, `error`, `viewpointchange`.
+Build with `npm run build:embed`; output and a demo page are in `dist-embed/` (also published at `/embed/` on Pages).
+
+## Desktop app (Windows, macOS, Linux)
+
+An Electron wrapper loads the single-file build, with native File menu, Ctrl/Cmd+O, double-click and "open with" for `.x3d .x3dz .x3dj .glb .gltf .stl .ply .obj`.
+
+```
+npm run desktop        # run it locally
+npm run dist:linux     # AppImage + deb  (build on Linux)
+npm run dist:win       # NSIS installer + portable (build on Windows)
+npm run dist:mac       # universal dmg (build on macOS)
+```
+
+Installers for all three are built by `.github/workflows/desktop.yml` on native runners: run it manually or push a tag such as `v1.0.0` and they attach to the release.
+Builds are unsigned unless you add `CSC_LINK`/`CSC_KEY_PASSWORD` (and Apple notarization secrets). Expect a SmartScreen warning on Windows and, on macOS, right-click then Open the first time.
+Limit: a double-clicked `.x3d` is passed in as bytes, so relative Inline/texture files beside it are not resolved; drop the folder or a zip instead.

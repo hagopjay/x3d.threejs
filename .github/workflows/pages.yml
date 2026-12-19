@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: SINGLE=1 npx vite build && node tools/finish-single.mjs && cp dist-single/x3d-threejs.html dist/x3d-threejs.html
+      - run: npm run build:embed && mkdir -p dist/embed && cp -r dist-embed/. dist/embed/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

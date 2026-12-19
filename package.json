@@ -29,7 +29,13 @@
     "test:e2e": "playwright test",
     "extract": "node tools/extract-x3d-three-engine.mjs",
     "zoo": "node tools/build-zoo.mjs",
-    "sync-loom": "node tools/extract-x3d-three-engine.mjs && node tools/build-zoo.mjs"
+    "sync-loom": "node tools/extract-x3d-three-engine.mjs && node tools/build-zoo.mjs",
+    "build:embed": "npm run typecheck && vite build -c vite.embed.config.ts && node tools/finish-embed.mjs",
+    "desktop": "npm run build:single && electron desktop/main.cjs",
+    "dist:desktop": "npm run build:single && electron-builder",
+    "dist:linux": "npm run build:single && electron-builder --linux",
+    "dist:win": "npm run build:single && electron-builder --win",
+    "dist:mac": "npm run build:single && electron-builder --mac"
   },
   "dependencies": {
     "fflate": "0.8.4",
@@ -46,11 +52,121 @@
     "@types/react-dom": "^19.1.2",
     "@types/three": "0.187.0",
     "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "happy-dom": "20.14.6",
     "jsdom": "^26.1.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vite-plugin-singlefile": "^2.1.0",
     "vitest": "3.2.7"
-  }
+  },
+  "main": "desktop/main.cjs",
+  "author": "x3d.threejs contributors",
+  "homepage": "https://github.com/hagopjay/x3d.threejs",
+  "build": {
+    "appId": "ai.x3d.threejs",
+    "productName": "x3d.threejs",
+    "copyright": "MIT",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "desktop/**",
+      "dist-single/x3d-threejs.html",
+      "package.json"
+    ],
+    "asar": true,
+    "fileAssociations": [
+      {
+        "ext": "x3d",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "x3dz",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "x3dj",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "glb",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "gltf",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "stl",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "ply",
+        "name": "3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": "obj",
+        "name": "3D model",
+        "role": "Viewer"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Graphics",
+      "maintainer": "x3d.threejs contributors <noreply@example.com>",
+      "icon": "build/icon.png",
+      "syncDesktopName": true
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.graphics-design",
+      "icon": "build/icon.png"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hagopjay/x3d.threejs.git"
+  },
+  "desktopName": "x3d.threejs.desktop"
 }

@@ -191,6 +191,13 @@ export const App: React.FC = () => {
     }
   }, [applyLoad, notify, reportError, leaveDemo]);
 
+  // Desktop app (Electron): files opened from the OS (double-click, File > Open, drop on the dock) arrive through the preload bridge.
+  useEffect(() => {
+    const d = (window as any).x3dDesktop;
+    if (!d?.onOpenFile) return;
+    return d.onOpenFile((name: string, bytes: Uint8Array) => { void openSource({ name, bytes, trusted: false }); });
+  }, [openSource]);
+
   const openSample = useCallback((id: string) => {
     const s = SAMPLE_SCENES.find((x) => x.id === id);
     if (!s) return;
@@ -270,7 +277,11 @@ export const App: React.FC = () => {
         }
         else if (lp.url) await openUrl(lp.url);
         else if (lp.zoo) await openZoo({ file: lp.zoo.replace(/[^\w.-]/g, ''), title: lp.zoo.replace(/\.x3d$/, '') } as ZooEntry);
-        else openSample(SAMPLE_SCENES.some((s) => s.id === lp.sample) ? lp.sample! : SAMPLE_SCENES[0].id);
+        else {
+          const first = await (window as any).x3dDesktop?.ready?.();   // desktop app: the file it was started with
+          if (first) await openSource({ name: first.name, bytes: first.bytes, trusted: false });
+          else openSample(SAMPLE_SCENES.some((s) => s.id === lp.sample) ? lp.sample! : SAMPLE_SCENES[0].id);
+        }
       } catch (err: any) {
         if (alive) setFatal({ msg: err?.message || String(err), hint: err?.hint });
       }

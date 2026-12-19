@@ -31,3 +31,7 @@ First release as a standalone repository, from the X3D-Three 4.1 Studio bundle o
 - **Khufu, stone by stone**: ~970k procedural stone splats on a relightable X3D Giza, with sun, construction, materials and a torch.
 - **Winter Village**: procedural X3D village with GPU snow, aurora, string lights, smoke and shooting stars. The original `scene.x3d` is under Demos (CC BY 4.0; its `assets/` folder and music must be dropped alongside).
 - Engine: `Body.addFrameHook` for plug-in per-frame updates.
+
+## Unreleased
+- `<x3d-three>` custom element, `build:embed`, demo page `examples/embed.html`.
+- Electron desktop app with installers for Windows, macOS and Linux (CI matrix).
