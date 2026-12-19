@@ -74,8 +74,8 @@ test('a broken file reports an error and keeps the previous scene', async ({ pag
   await expect(page.locator('.scene-title-pill')).toContainText('Test Box');
   await openBytes(page, 'bomb.x3d', '<!DOCTYPE X3D [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]><X3D><Scene/></X3D>');
   await expect(page.locator('.toast-err')).toContainText('entities');
-  await openBytes(page, 'world.wrl', '#VRML V2.0 utf8\nShape {}');
-  await expect(page.locator('.toast-err')).toContainText('ClassicVRML');
+  await openBytes(page, 'world.wrl', '#VRML V2.0 utf8\nShape { geometry Nonsense { } }');   // ClassicVRML is read now; a broken one names its line
+  await expect(page.locator('.toast-err')).toContainText('ClassicVRML line 2');
   expect(errors).toEqual([]);
 });
 

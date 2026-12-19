@@ -28,7 +28,7 @@
   <h2>1. A file</h2>
   <x3d-three id="a" src="./scenes/demo.x3d" controls bloom tone="aces" env="studio"></x3d-three>
 <pre>&lt;script type="module" src="x3d-three.js"&gt;&lt;/script&gt;
-&lt;x3d-three src="scene.x3d" controls bloomcontrols autorotate bloom&gt;&lt;/x3d-three&gt;gt;&lt;/x3d-three&gt;</pre>
+&lt;x3d-three src="scene.x3d" controls bloom tone="aces" env="studio"&gt;&lt;/x3d-three&gt;</pre>
 
   <h2>2. Inline X3D, and live attributes</h2>
   <div class="grid">
@@ -68,7 +68,11 @@ const png = await el.screenshot(2);</pre>
 
   <h2>3. Attributes</h2>
 <pre>src · tone (neutral|aces|standard|none) · exposure · bloom · shadows · ao · smaa · env (studio|observatory|warm-hall|none)
-autorotate · controls (viewpoint buttons) · viewpoint (index or label) · trusted (let Script nodes run) · loading="lazy"</pre>
+autorotate · controls (viewpoint buttons) · viewpoint (index or label) · trusted (let Script nodes run) · loading="lazy"
+keep-running (do not pause while scrolled out of view)
+
+methods: load(url) · loadXml(xml, name) · bindViewpoint(i) · screenshot(scale) · fit()   properties: viewpoints · paused · runtime
+events:  load · error · viewpointchange      src may be .x3d, .x3dz, .x3dj, .x3dv / .wrl (ClassicVRML), glTF/GLB and more</pre>
 </main>
 <script type="module">
   import './x3d-three.js';

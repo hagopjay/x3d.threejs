@@ -1,3 +1,5 @@
+import { classicVrmlToXml } from './vrml';
+import { expandExternProtos } from './externproto';
 import { ensureEngineLoaded, getEngineGlobals } from './engineLoader';
 import { AssetBundle } from './assets';
 import {
@@ -214,8 +216,15 @@ export class X3DThreeStudioRuntime {
     switch (kind) {
       case 'x3d': return { xml: decodeText(bytes), kind, losses: [] };
       case 'x3dj': return { xml: x3dJsonToXml(decodeText(bytes)), kind, losses: [] };
-      case 'vrml':
-        throw new InputError('This is a ClassicVRML file (.x3dv / .wrl). x3d.threejs reads the XML and JSON encodings.', 'Convert it with the X3D-Edit or castle-model-converter tools, or open it in X_ITE, then save as .x3d.');
+      case 'vrml': {
+        if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzipLimited(bytes);
+        const { CAT } = getEngineGlobals();
+        try {
+          return { xml: classicVrmlToXml(decodeText(bytes), CAT), kind, losses: [] };
+        } catch (e: any) {
+          throw new InputError(String(e?.message || e), 'The ClassicVRML reader follows ISO/IEC 19776-2 and VRML97; check the line named, or convert the file to .x3d with X3D-Edit.');
+        }
+      }
       case 'zip': {
         const bundle = await AssetBundle.fromZip(bytes);
         const main = bundle.pickMain();
@@ -242,11 +251,22 @@ export class X3DThreeStudioRuntime {
     const seq = ++this.loadSeq;
     const conv = await this.toXml(src);
     if (seq !== this.loadSeq) throw new InputError('superseded by a newer load');
+    let protoNotes: string[] = [];
+    if (conv.xml.includes('<ExternProtoDeclare')) {
+      const { CAT } = getEngineGlobals();
+      const base = src.baseUrl || (src.bundle ? src.bundle.origin + src.name : window.location.href);
+      const resolve = src.bundle ? src.bundle.resolver(base.startsWith(src.bundle.origin) ? base.slice(src.bundle.origin.length) : src.name) : (u: string, b?: string) => new URL(u, b || base).href;
+      const ex = await expandExternProtos(conv.xml, base, resolve, fetchSceneText, CAT);
+      conv.xml = ex.xml;
+      protoNotes = ex.notes;
+      if (seq !== this.loadSeq) throw new InputError('superseded by a newer load');
+    }
     const res = this.loadXml(conv.xml, src.name, {
       trusted: !!src.trusted,
       baseUrl: src.baseUrl,
       bundle: src.bundle || null,
     });
+    if (protoNotes.length) res.warnings = [...protoNotes, ...res.warnings];
     this.current = { name: src.name, xml: conv.xml, baseUrl: src.baseUrl, trusted: src.trusted, sampleId: src.sampleId };
     if (conv.kind !== 'x3d') {
       res.importedFrom = conv.kind;
@@ -353,9 +373,12 @@ export class X3DThreeStudioRuntime {
     if (!res.ok) throw new InputError(`${abs.href} answered ${res.status} ${res.statusText}`);
     const len = Number(res.headers.get('content-length') || 0);
     if (len > LIMITS.maxInputBytes) throw new InputError(`The file is ${fmtBytes(len)}; the limit is ${fmtBytes(LIMITS.maxInputBytes)}.`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    // read in chunks and stop at the limit: Content-Length can be missing or wrong
+    const bytes = await readLimited(res, LIMITS.maxInputBytes);
     const name = decodeURIComponent(abs.pathname.split('/').pop() || 'scene.x3d');
-    return { name, bytes, baseUrl: abs.href, trusted: abs.origin === window.location.origin };
+    // A fetched URL is never trusted, same origin included: a site (github.io hosts many projects on one origin) may
+    // serve files other people wrote. Scripts in it stay off until the user presses "Run scripts".
+    return { name, bytes, baseUrl: abs.href, trusted: false };
   }
 
   public async openFiles(files: Array<{ file: File; path?: string }>, trusted = false): Promise<LoadResult> {
@@ -621,4 +644,35 @@ export class X3DThreeStudioRuntime {
       dirty: this.dirty,
     };
   }
+}
+
+/** Text of a scene file at a fetchable URL (gzip is unpacked); used for EXTERNPROTO files. */
+async function fetchSceneText(url: string): Promise<string> {
+  const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  let bytes: Uint8Array = await readLimited(r, 32e6);
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = await gunzipLimited(bytes);
+  return decodeText(bytes);
+}
+
+/** The body of a response, read chunk by chunk; throws once more than `max` bytes have arrived. */
+export async function readLimited(res: Response, max: number): Promise<Uint8Array> {
+  if (!res.body) {
+    const b = new Uint8Array(await res.arrayBuffer());
+    if (b.length > max) throw new InputError(`The file is larger than ${fmtBytes(max)}; not opened.`);
+    return b;
+  }
+  const reader = res.body.getReader(), parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) { await reader.cancel(); throw new InputError(`The file is larger than ${fmtBytes(max)}; not opened.`); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
 }

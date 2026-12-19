@@ -32,6 +32,8 @@ export class X3DThreeElement extends HTMLElement {
   private ready: Promise<void> | null = null;
   private seq = 0;
   private io: IntersectionObserver | null = null;
+  private vis: IntersectionObserver | null = null;
+  private offscreen = false;
   private acc: ThreeAccoutrements = { ...DEFAULT_ACCOUTREMENTS, outline: false, gizmoMode: 'none' };
 
   constructor() {
@@ -56,6 +58,8 @@ export class X3DThreeElement extends HTMLElement {
 
   disconnectedCallback() {
     this.io?.disconnect();
+    this.vis?.disconnect();
+    this.vis = null;
     this.seq++;
     this.runtime.dispose();
     this.ready = null;
@@ -97,6 +101,14 @@ export class X3DThreeElement extends HTMLElement {
           onContextLost: () => this.say('The graphics context was lost; it will recover automatically.'),
         });
         this.runtime.setAutoOrbit(BOOL(this.getAttribute('autorotate')));
+        // an element scrolled out of view stops drawing (and running its events) until it is back; keep-running opts out
+        if ('IntersectionObserver' in window && !this.hasAttribute('keep-running')) {
+          this.vis = new IntersectionObserver((es) => {
+            this.offscreen = !es[es.length - 1].isIntersecting;
+            this.runtime.body?.setPaused?.(this.offscreen);
+          });
+          this.vis.observe(this);
+        }
         const inline = this.querySelector('script[type="application/x3d+xml"], script[type="model/x3d+xml"]');
         const src = this.getAttribute('src');
         if (src) await this.loadNow(src);
@@ -151,6 +163,8 @@ export class X3DThreeElement extends HTMLElement {
   bindViewpoint(i: number) { const v = this.runtime.getViewpoints()[i]; if (v) this.runtime.bindViewpoint(v.node); }
   screenshot(scale = 1) { return this.runtime.screenshot(scale); }
   fit() { this.runtime.fitScene(); }
+  /** True while the element is out of view and not drawing. */
+  get paused() { return !!this.runtime.body?.isPaused?.(); }
 
   private renderBar() {
     const on = this.hasAttribute('controls') && this.getAttribute('controls') !== 'false';

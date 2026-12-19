@@ -35,7 +35,8 @@
     "dist:desktop": "npm run build:single && electron-builder",
     "dist:linux": "npm run build:single && electron-builder --linux",
     "dist:win": "npm run build:single && electron-builder --win",
-    "dist:mac": "npm run build:single && electron-builder --mac"
+    "dist:mac": "npm run build:single && electron-builder --mac",
+    "baseline": "node tools/baseline.mjs"
   },
   "dependencies": {
     "fflate": "0.8.4",

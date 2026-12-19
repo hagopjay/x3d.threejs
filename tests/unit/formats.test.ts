@@ -101,3 +101,26 @@ describe('AssetBundle', () => {
     b.dispose();
   });
 });
+
+describe('limits (outside review, docs/rfc-review.md)', () => {
+  it('gunzip stops at the limit (streaming, also on the fflate fallback)', async () => {
+    const { gzipSync } = await import('fflate');
+    const { gunzipLimited } = await import('../../src/bridge/formats');
+    const z = gzipSync(new Uint8Array(3 * 1024 * 1024));
+    await expect(gunzipLimited(z, 1024 * 1024)).rejects.toThrow(/larger than/);
+    expect((await gunzipLimited(z, 4 * 1024 * 1024)).length).toBe(3 * 1024 * 1024);
+    const DS = (globalThis as any).DecompressionStream;   // the fflate path, as in a browser without DecompressionStream
+    (globalThis as any).DecompressionStream = undefined;
+    try {
+      await expect(gunzipLimited(z, 1024 * 1024)).rejects.toThrow(/larger than/);
+      expect((await gunzipLimited(z, 4 * 1024 * 1024)).length).toBe(3 * 1024 * 1024);
+    } finally { (globalThis as any).DecompressionStream = DS; }
+  });
+  it('a response body is cut off at the limit even without Content-Length', async () => {
+    const { readLimited } = await import('../../src/bridge/runtime');
+    const big = new Response(new ReadableStream({ start(c) { for (let i = 0; i < 8; i++) c.enqueue(new Uint8Array(1 << 18)); c.close(); } }));
+    await expect(readLimited(big, 1 << 20)).rejects.toThrow(/larger than/);
+    const ok = new Response(new Uint8Array(1000));
+    expect((await readLimited(ok, 1 << 20)).length).toBe(1000);
+  });
+});

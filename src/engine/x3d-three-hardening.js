@@ -12,6 +12,9 @@
 // 7. Export of the drawn scene: GLB, glTF, OBJ, STL, PLY, USDZ (AR Quick Look).
 // 8. WebXR (immersive-vr / immersive-ar) through renderer.setAnimationLoop, with the bound Viewpoint as the XR origin.
 // 9. Cinematic camera moves: orbit turntable path, "fly-through" across every Viewpoint.
+// 10. Bind stacks for Viewpoint and NavigationInfo (set_bind TRUE / FALSE, isBound, bindTime).
+// 11. IndexedFaceSet: Newell face normals, ear-clipping of concave faces.
+// 12. Pause (embedded viewers off screen).
 
 (function (G) {
   const THREE = G.THREE;
@@ -406,4 +409,187 @@
   };
   Body.prototype.stopTour = function () { if (this._tourTimer) { clearTimeout(this._tourTimer); this._tourTimer = 0; return true; } return false; };
   Body.prototype.touring = function () { return !!this._tourTimer; };
+
+  // ---------------------------------------------------------------------------
+  // 10. Bind stacks (19775-1 7.2.2) for Viewpoint-like nodes and NavigationInfo.
+  //     The stock bindViewpoint kept no stack: set_bind FALSE only cleared isBound (the camera stayed, nothing
+  //     under it was bound again, no isBound FALSE event), and bindTime was never sent. Here, per world:
+  //       set_bind TRUE  moves the node to the top (no duplicates); the old top sends isBound FALSE; the node sends
+  //                      bindTime and isBound TRUE. TRUE on the node already on top only moves the camera back to it.
+  //       set_bind FALSE takes the node out; if it was on top it sends isBound FALSE and the next one down is bound
+  //                      again (camera moves there). An empty stack leaves the camera where it is.
+  //     NavigationInfo gets the same stack. A bound X3D 4 Viewpoint with a navigationInfo field binds that node too.
+  //     Background, TextureBackground and Fog already have stacks in the core (BR.bg).
+  // ---------------------------------------------------------------------------
+  const BR = R.bridge;
+  const bindNow = () => (R.events.ts > 1e9 ? R.events.ts : Date.now() / 1000);
+  const sendBound = (n, on) => {
+    n.f.isBound = on;
+    R.events.emit(n, 'isBound', on);
+    if (on) { n.f.bindTime = bindNow(); R.events.emit(n, 'bindTime', n.f.bindTime); }
+  };
+
+  // NavigationInfo: the body finds "the" NavigationInfo with world.nodes.find(...), so the bound one is kept the first
+  // NavigationInfo in world.nodes (two entries change places; nothing else in the list moves).
+  const navStack = (w) => {
+    if (!w.navStack) {
+      w.navStack = [];
+      const first = w.nodes.find((n) => n.type === 'NavigationInfo');
+      if (first) { w.navStack.push(first); first.f.isBound = true; first.f.bindTime = bindNow(); }
+    }
+    return w.navStack;
+  };
+  const navToFront = (w, n) => {
+    const a = w.nodes.findIndex((x) => x.type === 'NavigationInfo'), b = w.nodes.indexOf(n);
+    if (a >= 0 && b > a) { w.nodes[b] = w.nodes[a]; w.nodes[a] = n; }
+  };
+  R.bindNavigationInfo = function (n, on) {
+    const w = n._w || (BR.body && BR.body.world);
+    if (!w) return;
+    const st = navStack(w), top = st[st.length - 1], i = st.indexOf(n);
+    if (on) {
+      if (top === n) return;
+      if (i >= 0) st.splice(i, 1);
+      st.push(n);
+      if (top) sendBound(top, false);
+      sendBound(n, true);
+      navToFront(w, n);
+    } else {
+      if (i < 0) return;
+      st.splice(i, 1);
+      if (top !== n) return;
+      sendBound(n, false);
+      const next = st[st.length - 1];
+      if (next) { sendBound(next, true); navToFront(w, next); }
+    }
+    const body = BR.body;
+    if (body && body.world === w) { try { body.applyNavigation(); } catch (e) { /* the body may be between worlds */ } }
+  };
+  if (!BR.specs.has('NavigationInfo')) {
+    BR.specs.set('NavigationInfo', {
+      init(n, w) { n._w = w; navStack(w); },
+      receive(n, field, v) { if (field !== 'set_bind') return false; R.bindNavigationInfo(n, !!v); return true; },
+    });
+  }
+
+  const bindVp0 = Body.prototype.bindViewpoint;
+  Body.prototype.bindViewpoint = function (vp, on) {
+    if (!vp) return;
+    if (this._vpWorld !== this.world) { this._vpWorld = this.world; this._vpStack = []; }
+    const st = this._vpStack, top = st[st.length - 1], i = st.indexOf(vp);
+    const move = (n) => {   // the camera move of the stock bind, with its own (incomplete) events muted
+      const emit = R.events.emit;
+      R.events.emit = () => {};
+      try { bindVp0.call(this, n, true); } finally { R.events.emit = emit; }
+    };
+    const withNav = (n) => { const ni = n.f && n.f.navigationInfo; if (ni && ni.type === 'NavigationInfo') R.bindNavigationInfo(ni, true); };
+    if (on) {
+      if (top === vp) { move(vp); return; }
+      if (i >= 0) st.splice(i, 1);
+      st.push(vp);
+      if (top) sendBound(top, false);
+      move(vp);
+      sendBound(vp, true);
+      withNav(vp);
+      return;
+    }
+    if (i < 0) { vp.f.isBound = false; return; }
+    st.splice(i, 1);
+    if (top !== vp) return;
+    sendBound(vp, false);
+    const next = st[st.length - 1];
+    if (next) { move(next); sendBound(next, true); withNav(next); }
+    else this.bound = null;
+  };
+  Body.prototype.viewpointStack = function () { return (this._vpWorld === this.world && this._vpStack) ? this._vpStack.slice() : []; };
+
+  // ---------------------------------------------------------------------------
+  // 11. IndexedFaceSet faces. The stock reader fan-triangulates every face and takes its flat normal from the first
+  //     three corners. A concave face (convex FALSE, or a face that simply is concave) came out with triangles outside
+  //     the polygon, and a face whose first three corners are in a line got a zero normal. Here each face of 4 or
+  //     more corners gets its Newell normal (exact for any planar polygon, the best fit otherwise); a concave one is
+  //     ear-clipped in its own plane (three.js ShapeUtils). Corner order, vertex count and triangle count stay the same,
+  //     so creaseAngle, Normal and colour handling (BR.ifsExtras) and HAnim skinning read the data as before.
+  // ---------------------------------------------------------------------------
+  const gd0 = Body.prototype.geometryData;
+  const fixFaces = (g, d) => {
+    const ci = g.f.coordIndex, pos = d.pos, idx = d.idx, nrm = d.nrm;
+    if (!ci || !pos || !idx || !nrm) return;
+    const flip = g.f.ccw === false;
+    let corners = 0;
+    for (let i = 0, k = 0; i <= ci.length; i++) { if (i === ci.length || ci[i] < 0) { if (k >= 3) corners += k; k = 0; } else k++; }
+    if (corners * 3 !== pos.length) return;    // not the layout this code knows: leave it
+    let base = 0, tri = 0, fixed = 0;
+    const P = (c, j) => pos[(base + c) * 3 + j];
+    for (let i = 0, k = 0; i <= ci.length; i++) {
+      if (!(i === ci.length || ci[i] < 0)) { k++; continue; }
+      if (k >= 3) {
+        if (k >= 4) {
+          let nx = 0, ny = 0, nz = 0;
+          for (let c = 0; c < k; c++) {
+            const e = (c + 1) % k;
+            nx += (P(c, 1) - P(e, 1)) * (P(c, 2) + P(e, 2));
+            ny += (P(c, 2) - P(e, 2)) * (P(c, 0) + P(e, 0));
+            nz += (P(c, 0) - P(e, 0)) * (P(c, 1) + P(e, 1));
+          }
+          const l = Math.hypot(nx, ny, nz);
+          if (l > 1e-20) {
+            nx /= l; ny /= l; nz /= l;
+            const sx = flip ? -nx : nx, sy = flip ? -ny : ny, sz = flip ? -nz : nz;
+            for (let c = 0; c < k; c++) { nrm[(base + c) * 3] = sx; nrm[(base + c) * 3 + 1] = sy; nrm[(base + c) * 3 + 2] = sz; }
+            // concave: some corner turns the other way round the normal
+            let concave = false;
+            for (let c = 0; c < k && !concave; c++) {
+              const a = (c + k - 1) % k, b = (c + 1) % k;
+              const ux = P(c, 0) - P(a, 0), uy = P(c, 1) - P(a, 1), uz = P(c, 2) - P(a, 2);
+              const vx = P(b, 0) - P(c, 0), vy = P(b, 1) - P(c, 1), vz = P(b, 2) - P(c, 2);
+              const t = (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz;
+              if (t < -1e-12 * (Math.hypot(ux, uy, uz) * Math.hypot(vx, vy, vz) + 1e-30)) concave = true;
+            }
+            if (concave) {
+              // project onto the plane: drop the largest normal component
+              const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+              const [p, q] = az >= ax && az >= ay ? [0, 1] : ax >= ay ? [1, 2] : [2, 0];
+              const contour = [];
+              for (let c = 0; c < k; c++) contour.push(new THREE.Vector2(P(c, p), P(c, q)));
+              let tris = null;
+              try { tris = THREE.ShapeUtils.triangulateShape(contour, []); } catch (e) { tris = null; }
+              if (tris && tris.length === k - 2) {
+                for (let t = 0; t < tris.length; t++) {
+                  let [a, b, c] = tris[t];
+                  // wind each triangle with the face normal (or against it for ccw FALSE)
+                  const ux = P(b, 0) - P(a, 0), uy = P(b, 1) - P(a, 1), uz = P(b, 2) - P(a, 2);
+                  const vx = P(c, 0) - P(a, 0), vy = P(c, 1) - P(a, 1), vz = P(c, 2) - P(a, 2);
+                  const dot = (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz;
+                  if ((dot < 0) !== flip) { const s0 = b; b = c; c = s0; }
+                  idx[(tri + t) * 3] = base + a; idx[(tri + t) * 3 + 1] = base + b; idx[(tri + t) * 3 + 2] = base + c;
+                }
+                fixed++;
+              }
+            }
+          }
+        }
+        base += k; tri += k - 2;
+      }
+      k = 0;
+    }
+    if (fixed) d.concaveFaces = fixed;
+  };
+  Body.prototype.geometryData = function (g) {
+    const d = gd0.call(this, g);
+    if (d && g && g.type === 'IndexedFaceSet' && !d._facesChecked) {
+      try { fixFaces(g, d); } catch (e) { console.warn('[x3d.threejs] IndexedFaceSet face check', e); }
+      d._facesChecked = true;
+    }
+    return d;
+  };
+
+  // ---------------------------------------------------------------------------
+  // 12. Pause: a paused body draws nothing and runs no events (an embedded viewer that is scrolled out of view, or a
+  //     hidden tab). TimeSensors run on the wall clock, so a looping animation carries on from "now" when it resumes.
+  // ---------------------------------------------------------------------------
+  const framePause = Body.prototype.frame;
+  Body.prototype.frame = function () { if (this._paused) return; return framePause.call(this); };
+  Body.prototype.setPaused = function (on) { this._paused = !!on; return this._paused; };
+  Body.prototype.isPaused = function () { return !!this._paused; };
 })(typeof window !== 'undefined' ? window : globalThis);

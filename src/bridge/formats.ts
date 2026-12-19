@@ -5,7 +5,7 @@ export type InputKind =
   | 'x3d'      // X3D XML encoding (.x3d, .xml)
   | 'x3dz'     // gzip-compressed X3D XML
   | 'x3dj'     // X3D JSON encoding (.x3dj, .json)
-  | 'vrml'     // ClassicVRML (.x3dv, .wrl): recognised, not supported
+  | 'vrml'     // ClassicVRML (.x3dv, .wrl, gzipped .x3dvz / .wrz): converted to XML by vrml.ts
   | 'gltf' | 'glb' | 'obj' | 'stl' | 'ply' | 'fbx' | '3mf' | 'usdz'
   | 'zip'
   | 'unknown';
@@ -73,9 +73,18 @@ export function sniffKind(name: string, head: Uint8Array): InputKind {
 /** gunzip with an output cap, so a small hostile .x3dz cannot fill memory. */
 export async function gunzipLimited(bytes: Uint8Array, max = LIMITS.maxUnzippedBytes): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined' || typeof Blob === 'undefined' || typeof (Blob.prototype as any).stream !== 'function') {
-    const { gunzipSync } = await import('fflate');
-    const out = gunzipSync(bytes);
-    if (out.length > max) throw new InputError(`The unzipped file is larger than ${fmtBytes(max)}.`);
+    // no DecompressionStream: fflate's streaming Gunzip, stopped as soon as the output passes the limit
+    // (gunzipSync would allocate the whole output first)
+    const { Gunzip } = await import('fflate');
+    const parts: Uint8Array[] = [];
+    let total = 0, over = false;
+    const g = new Gunzip((chunk) => { if (over) return; total += chunk.length; if (total > max) over = true; else parts.push(chunk); });
+    const STEP = 1 << 16;
+    for (let i = 0; i < bytes.length && !over; i += STEP) g.push(bytes.subarray(i, Math.min(bytes.length, i + STEP)), i + STEP >= bytes.length);
+    if (over) throw new InputError(`The unzipped file is larger than ${fmtBytes(max)}; not opened.`);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
     return out;
   }
   const reader = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();

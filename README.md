@@ -27,7 +27,7 @@ Link to a scene: `?url=https://…/scene.x3d`, `?sample=cornell-gi`, `?zoo=Extru
 | `.gltf`, `.glb` | GLTFLoader (meshopt too) → `walkThree` → X3D; animations are listed as losses |
 | `.obj` (+`.mtl`), `.stl`, `.ply`, `.fbx`, `.3mf`, `.usdz` | three.js loaders → X3D, with a loss list |
 | `.zip`, a folder, several files | the scene is picked, every relative texture, Inline, `.bin` and `.mtl` is served from the bundle |
-| `.x3dv`, `.wrl` | recognised; ClassicVRML is not read (a message says how to convert) |
+| `.x3dv`, `.wrl`, `.x3dvz`, `.wrz` | ClassicVRML (X3D classic encoding and VRML97) rewritten to XML: DEF/USE, ROUTE, PROTO/IS, EXTERNPROTO, Script fields, IMPORT/EXPORT; Inlines may be `.wrl` too |
 
 ## What it does
 
@@ -63,9 +63,12 @@ Scene scripts are off for files you open until you press **Run scripts**; entity
 ## Tests
 
 ```bash
-npm test                                   # 12 unit tests, incl. every sample and zoo scene through parse -> write -> parse
-CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # 7 browser tests on SwiftShader (or: npx playwright install chromium)
+npm test                                   # 24 unit tests: every sample and zoo scene through parse -> write -> parse, event model, bind stacks, ClassicVRML, EXTERNPROTO, size limits
+CHROME_PATH=/usr/bin/google-chrome npm run test:e2e   # 16 browser tests on SwiftShader (or: npx playwright install chromium)
+npm run baseline                           # baseline.json: commit, versions, engine and catalogue hashes, test inventory
 ```
+
+Two outside reviews were checked against the code; what was fixed and what was declined is in [docs/rfc-review.md](docs/rfc-review.md).
 
 ## Syncing with x3d.loom
 
@@ -77,7 +80,7 @@ npm test && npm run test:e2e
 
 ## Known limits
 
-Measured on SwiftShader (no GPU in the test rig), so no real-GPU timing is claimed. WebXR has not been tried on a headset. ClassicVRML is not read. Bridge-level gaps (MultiTexture stages, PointProperties sprites, MovieTexture, layer-local bindables and others) are listed per node in the Node Zoo and in the x3d.loom bridge README. Sound and event-only zoo scenes draw nothing on purpose.
+Measured on SwiftShader (no GPU in the test rig), so no real-GPU timing is claimed. WebXR has not been tried on a headset. These are application tests, not a conformance claim: the per-node status in the fidelity catalogue (260 nodes, X3DUOM 4.0 inventory) is evidence for its fixture only. Relative urls inside an EXTERNPROTO body are read against the main file. Bridge-level gaps (MultiTexture stages, PointProperties sprites, MovieTexture, layer-local bindables and others) are listed per node in the Node Zoo and in the x3d.loom bridge README. Sound and event-only zoo scenes draw nothing on purpose.
 
 MIT licensed (see LICENSE). Engine files come from x3d.loom.
 

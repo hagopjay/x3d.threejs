@@ -35,3 +35,10 @@ First release as a standalone repository, from the X3D-Three 4.1 Studio bundle o
 ## Unreleased
 - `<x3d-three>` custom element, `build:embed`, demo page `examples/embed.html`.
 - Electron desktop app with installers for Windows, macOS and Linux (CI matrix).
+- ClassicVRML reader (.x3dv, .wrl, gzipped too), also for Inline files.
+- EXTERNPROTO: external ProtoDeclares are loaded (url#Name, nested up to 4 levels, ClassicVRML files too).
+- Bind stacks for Viewpoint/OrthoViewpoint/GeoViewpoint and NavigationInfo: set_bind FALSE rebinds the node underneath, isBound and bindTime are sent; a Viewpoint's navigationInfo is bound with it.
+- IndexedFaceSet: concave faces are ear-clipped (they were fan-triangulated), face normals use Newell's method (a face whose first corners were in a line had a zero normal).
+- Security: a fetched URL is never trusted (same-origin URLs ran Script nodes); downloads and the gzip fallback stop at the size limit while reading.
+- `<x3d-three>` pauses while scrolled out of view (`keep-running` opts out); fixed the garbled usage snippet on the demo page.
+- Tests: 12 new unit and 9 new browser tests, with a negative control; `npm run baseline`.
