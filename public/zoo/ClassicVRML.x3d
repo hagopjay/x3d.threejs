@@ -1,0 +1,30 @@
+#X3D V4.0 utf8
+PROFILE Immersive
+META "title" "ClassicVRML.x3d"
+META "description" "the Classic VRML encoding read by the bridge: PROTO with IS, two instances, DEF and USE, an IndexedFaceSet, comments and commas, and a ROUTE that moves a Transform"
+# a comment, and commas are whitespace
+PROTO Pillar [
+  inputOutput SFColor colour 0.8 0.8 0.8
+  initializeOnly SFFloat tall 1
+  initializeOnly SFVec3f at 0 0 0
+] {
+  Transform { translation IS at children [
+    Shape { appearance Appearance { material Material { diffuseColor IS colour } }
+            geometry Cylinder { height IS tall radius 0.35 } }
+  ] }
+}
+Viewpoint { position 0 1 10 description "front" }
+Pillar { colour 0.9 0.3 0.2, tall 2, at -3 0 0 }
+Pillar { colour 0.2 0.7 0.3, tall 3, at 3 0.5 0 }
+DEF Mover Transform {
+  translation 0 -1.5 0
+  children [
+    DEF Tile Shape {
+      appearance Appearance { material Material { diffuseColor 0.2 0.4 0.9 } }
+      geometry IndexedFaceSet { solid FALSE coord Coordinate { point [ -1 0 0, 1 0 0, 1 1 0, -1 1 0 ] } coordIndex [ 0, 1, 2, 3, -1 ] }
+    }
+  ]
+}
+Transform { translation 0 2 0 children [ USE Tile ] }
+DEF Path PositionInterpolator { key [ 0 1 ] keyValue [ 0 -1.5 0, 0 0.5 0 ] }
+ROUTE Path.value_changed TO Mover.set_translation

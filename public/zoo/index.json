@@ -1,7 +1,7 @@
 {
  "generated": "tools/build-zoo.mjs",
- "loom": "ref: refs/heads/main",
- "count": 247,
+ "loom": "ref: refs/heads/work",
+ "count": 251,
  "entries": [
   {
    "file": "CADAssembly.x3d",
@@ -1694,6 +1694,19 @@
    "bytes": 31633
   },
   {
+   "file": "ClassicVRML.x3d",
+   "title": "ClassicVRML",
+   "node": "ClassicVRML",
+   "component": "Other",
+   "level": null,
+   "status": "reader",
+   "scripts": false,
+   "mode": "scene",
+   "description": "a Classic VRML (.x3dv) scene in both engines: PROTO / IS, DEF / USE, an IndexedFaceSet, a ROUTE driven from the test",
+   "source": "three",
+   "bytes": 1247
+  },
+  {
    "file": "Demo1.x3d",
    "title": "Demo1",
    "node": "Demo1",
@@ -1744,6 +1757,19 @@
    "description": "A GeoViewpoint at latitude 0, longitude 90, height 100 with no GeoOrigin: the frame at its position (east, up, south) is turned a quarter of the way round the earth from the world axes, so a basis written the wrong way round shows. A red box 55 m north and a green box 55 m east o",
    "source": "three",
    "bytes": 1279
+  },
+  {
+   "file": "IndexedFaceSetConcave.x3d",
+   "title": "IndexedFaceSetConcave",
+   "node": "IndexedFaceSetConcave",
+   "component": "Other",
+   "level": null,
+   "status": "reader",
+   "scripts": false,
+   "mode": "scene",
+   "description": "a concave L face (convex FALSE) whose corner 0 sits next to the notch, so a fan from corner 0 covers the notch; and a face whose first three corners are collinear",
+   "source": "three",
+   "bytes": 1156
   },
   {
    "file": "IndexedFaceSetNormals.x3d",
@@ -1798,6 +1824,19 @@
    "bytes": 1172
   },
   {
+   "file": "NavigationInfoBind.x3d",
+   "title": "NavigationInfoBind",
+   "node": "NavigationInfoBind",
+   "component": "Other",
+   "level": null,
+   "status": "reader",
+   "scripts": false,
+   "mode": "scene",
+   "description": "NavigationInfo bind stack: binding a second NavigationInfo with headlight FALSE turns the headlight off; unbinding it brings the first back",
+   "source": "three",
+   "bytes": 780
+  },
+  {
    "file": "PointLightAttenuation.x3d",
    "title": "PointLightAttenuation",
    "node": "PointLightAttenuation",
@@ -1835,6 +1874,19 @@
    "description": "UnlitMaterial on geometry with a Color node: the colours replace emissiveColor (19775-1 12.4.10), per face, per vertex and with transparency",
    "source": "three",
    "bytes": 1380
+  },
+  {
+   "file": "ViewpointBindStack.x3d",
+   "title": "ViewpointBindStack",
+   "node": "ViewpointBindStack",
+   "component": "Other",
+   "level": null,
+   "status": "reader",
+   "scripts": false,
+   "mode": "scene",
+   "description": "the Viewpoint bind stack (19775-1 7.2.2): set_bind TRUE moves a node to the top, FALSE on a buried node takes it out silently, FALSE on the top rebinds the one under it",
+   "source": "three",
+   "bytes": 1233
   },
   {
    "file": "ViewportMany.x3d",

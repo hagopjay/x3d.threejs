@@ -558,16 +558,12 @@
     teleport: () => 1,
   };
 
-  Body.prototype.bindViewpoint = function (vp, on) {
-    if (!on) { vp.f.isBound = false; return; }
+  // the camera move only: the bind stack, isBound and bindTime are the engine's bindViewpoint (x3d.loom), which calls this
+  Body.prototype.moveTo = function (vp) {
     const prev = this.bound;
-    if (prev && prev !== vp) { prev.f.isBound = false; R.events.emit(prev, 'isBound', false); }
     this.vpKey = null;
     this.bound = vp;
-    vp.f.isBound = true;
-    R.events.emit(vp, 'isBound', true);
-    vp.f.bindTime = (performance.timeOrigin + performance.now()) / 1000;
-    const nav = this.world && this.world.nodes.find((n) => n.type === 'NavigationInfo');
+    const nav = R.bridge.boundNav(this.world);
     const cp = this.camPrefs || {};
     const tt = cp.curve && cp.curve !== 'auto'
       ? String(cp.curve).toUpperCase()

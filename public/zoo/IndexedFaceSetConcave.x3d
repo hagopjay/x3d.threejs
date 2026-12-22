@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head><meta name="title" content="IndexedFaceSetConcave.x3d"/><meta name="description" content="a concave L face (convex FALSE) whose corner 0 sits next to the notch, so a fan from corner 0 covers the notch; and a face whose first three corners are collinear"/></head>
+  <Scene>
+    <Viewpoint position="0 0 9"/>
+    <NavigationInfo headlight="false"/>
+    <DirectionalLight direction="0 0 -1"/>
+    <Transform translation="-3 -1 0"><Shape><Appearance><Material diffuseColor="0.9 0.5 0.2"/></Appearance>
+      <IndexedFaceSet convex="false" solid="false" coordIndex="0 1 2 3 4 5 -1"><Coordinate point="2 1 0 1 1 0 1 2 0 0 2 0 0 0 0 2 0 0"/></IndexedFaceSet></Shape></Transform>
+    <Transform translation="1 -1 0"><Shape><Appearance><Material diffuseColor="0.3 0.6 0.9"/></Appearance>
+      <IndexedFaceSet coordIndex="0 1 2 3 4 -1"><Coordinate point="0 0 0 1 0 0 2 0 0 2 2 0 0 2 0"/></IndexedFaceSet></Shape></Transform>
+  </Scene>
+</X3D>

@@ -12,7 +12,7 @@
 // 7. Export of the drawn scene: GLB, glTF, OBJ, STL, PLY, USDZ (AR Quick Look).
 // 8. WebXR (immersive-vr / immersive-ar) through renderer.setAnimationLoop, with the bound Viewpoint as the XR origin.
 // 9. Cinematic camera moves: orbit turntable path, "fly-through" across every Viewpoint.
-// 10. Bind stacks for Viewpoint and NavigationInfo (set_bind TRUE / FALSE, isBound, bindTime).
+// 10. viewpointStack() (the bind stacks themselves are the engine's).
 // 11. IndexedFaceSet: Newell face normals, ear-clipping of concave faces.
 // 12. Pause (embedded viewers off screen).
 
@@ -410,98 +410,8 @@
   Body.prototype.stopTour = function () { if (this._tourTimer) { clearTimeout(this._tourTimer); this._tourTimer = 0; return true; } return false; };
   Body.prototype.touring = function () { return !!this._tourTimer; };
 
-  // ---------------------------------------------------------------------------
-  // 10. Bind stacks (19775-1 7.2.2) for Viewpoint-like nodes and NavigationInfo.
-  //     The stock bindViewpoint kept no stack: set_bind FALSE only cleared isBound (the camera stayed, nothing
-  //     under it was bound again, no isBound FALSE event), and bindTime was never sent. Here, per world:
-  //       set_bind TRUE  moves the node to the top (no duplicates); the old top sends isBound FALSE; the node sends
-  //                      bindTime and isBound TRUE. TRUE on the node already on top only moves the camera back to it.
-  //       set_bind FALSE takes the node out; if it was on top it sends isBound FALSE and the next one down is bound
-  //                      again (camera moves there). An empty stack leaves the camera where it is.
-  //     NavigationInfo gets the same stack. A bound X3D 4 Viewpoint with a navigationInfo field binds that node too.
-  //     Background, TextureBackground and Fog already have stacks in the core (BR.bg).
-  // ---------------------------------------------------------------------------
-  const BR = R.bridge;
-  const bindNow = () => (R.events.ts > 1e9 ? R.events.ts : Date.now() / 1000);
-  const sendBound = (n, on) => {
-    n.f.isBound = on;
-    R.events.emit(n, 'isBound', on);
-    if (on) { n.f.bindTime = bindNow(); R.events.emit(n, 'bindTime', n.f.bindTime); }
-  };
-
-  // NavigationInfo: the body finds "the" NavigationInfo with world.nodes.find(...), so the bound one is kept the first
-  // NavigationInfo in world.nodes (two entries change places; nothing else in the list moves).
-  const navStack = (w) => {
-    if (!w.navStack) {
-      w.navStack = [];
-      const first = w.nodes.find((n) => n.type === 'NavigationInfo');
-      if (first) { w.navStack.push(first); first.f.isBound = true; first.f.bindTime = bindNow(); }
-    }
-    return w.navStack;
-  };
-  const navToFront = (w, n) => {
-    const a = w.nodes.findIndex((x) => x.type === 'NavigationInfo'), b = w.nodes.indexOf(n);
-    if (a >= 0 && b > a) { w.nodes[b] = w.nodes[a]; w.nodes[a] = n; }
-  };
-  R.bindNavigationInfo = function (n, on) {
-    const w = n._w || (BR.body && BR.body.world);
-    if (!w) return;
-    const st = navStack(w), top = st[st.length - 1], i = st.indexOf(n);
-    if (on) {
-      if (top === n) return;
-      if (i >= 0) st.splice(i, 1);
-      st.push(n);
-      if (top) sendBound(top, false);
-      sendBound(n, true);
-      navToFront(w, n);
-    } else {
-      if (i < 0) return;
-      st.splice(i, 1);
-      if (top !== n) return;
-      sendBound(n, false);
-      const next = st[st.length - 1];
-      if (next) { sendBound(next, true); navToFront(w, next); }
-    }
-    const body = BR.body;
-    if (body && body.world === w) { try { body.applyNavigation(); } catch (e) { /* the body may be between worlds */ } }
-  };
-  if (!BR.specs.has('NavigationInfo')) {
-    BR.specs.set('NavigationInfo', {
-      init(n, w) { n._w = w; navStack(w); },
-      receive(n, field, v) { if (field !== 'set_bind') return false; R.bindNavigationInfo(n, !!v); return true; },
-    });
-  }
-
-  const bindVp0 = Body.prototype.bindViewpoint;
-  Body.prototype.bindViewpoint = function (vp, on) {
-    if (!vp) return;
-    if (this._vpWorld !== this.world) { this._vpWorld = this.world; this._vpStack = []; }
-    const st = this._vpStack, top = st[st.length - 1], i = st.indexOf(vp);
-    const move = (n) => {   // the camera move of the stock bind, with its own (incomplete) events muted
-      const emit = R.events.emit;
-      R.events.emit = () => {};
-      try { bindVp0.call(this, n, true); } finally { R.events.emit = emit; }
-    };
-    const withNav = (n) => { const ni = n.f && n.f.navigationInfo; if (ni && ni.type === 'NavigationInfo') R.bindNavigationInfo(ni, true); };
-    if (on) {
-      if (top === vp) { move(vp); return; }
-      if (i >= 0) st.splice(i, 1);
-      st.push(vp);
-      if (top) sendBound(top, false);
-      move(vp);
-      sendBound(vp, true);
-      withNav(vp);
-      return;
-    }
-    if (i < 0) { vp.f.isBound = false; return; }
-    st.splice(i, 1);
-    if (top !== vp) return;
-    sendBound(vp, false);
-    const next = st[st.length - 1];
-    if (next) { move(next); sendBound(next, true); withNav(next); }
-    else this.bound = null;
-  };
-  Body.prototype.viewpointStack = function () { return (this._vpWorld === this.world && this._vpStack) ? this._vpStack.slice() : []; };
+  // 10. Bind stacks (19775-1 7.2.2) are the engine's own since x3d.loom took them over (nodes/Bind.js and Body.bindViewpoint).
+  Body.prototype.viewpointStack = function () { return this._vpWorld === this.world && this.vpStack ? this.vpStack.slice() : []; };
 
   // ---------------------------------------------------------------------------
   // 11. IndexedFaceSet faces. The stock reader fan-triangulates every face and takes its flat normal from the first

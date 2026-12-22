@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- A full extraction from x3d.loom passes again. Viewpoint and NavigationInfo bind stacks are now x3d.loom's; the viewer keeps only its camera moves (`Body.moveTo`). Four new Node Zoo scenes.
+
 ### Added
 - `Inline` reads `.glb` / `.gltf` (x3d.loom three.js bridge).
 - A looping `AudioClip` with no `startTime` starts at load, and audio resumes on the first click, tap or key.
