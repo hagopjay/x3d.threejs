@@ -1736,7 +1736,14 @@ BR.audio = {
   ctx() {
     if (BR.audio._c !== undefined) return BR.audio._c;
     try { BR.audio._c = typeof AudioContext !== 'undefined' ? new AudioContext() : null; } catch (e) { BR.audio._c = null; }
+    BR.audio.unlock(BR.audio._c);
     return BR.audio._c;
+  },
+  /* a browser keeps the context suspended until the visitor does something: resume on the first click, tap or key (and again if it is suspended later) */
+  unlock(c) {
+    if (!c || !c.resume || typeof document === 'undefined' || !document.addEventListener) return;
+    const go = () => { if (c.state === 'suspended') c.resume().catch(() => {}); };
+    for (const k of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(k, go, true);
   },
 };
 
@@ -1975,6 +1982,47 @@ BR.node('ArcClose2D', {
   },
   changed(body, n, field) { if (field === 'radius' || field === 'startAngle' || field === 'endAngle' || field === 'closureType') body.regeo(n); },
 });
+
+/* AudioClip (Sound level 1), shared by the Babylon and the three.js bodies: it has no engine code. Who places it in space is the body's Sound node
+   (x3d.threejs/bridge/src/nodes/Sound.js, x3d.webgpu/bridge/src/body-sound.js). */
+{
+  const BR = R.bridge;
+  /* AudioClip: the first url that decodes is held as an AudioBuffer and played by a buffer source from startTime to stopTime (the clock is BR.td, the one the other sound sources use), again
+     and again with loop, at pitch times the recorded speed; duration_changed is the length in seconds (-1 until it is known). gain is the source's level (X3D 4.0). */
+  BR.node('AudioClip', {
+    extend: { AudioClip: { enabled: ['SFBool', IO, true], gain: ['SFFloat', IO, 1], pauseTime: ['SFTime', IO, 0], resumeTime: ['SFTime', IO, 0], isPaused: ['SFBool', OUT, false], elapsedTime: ['SFTime', OUT, 0],
+                           duration_changed: ['SFTime', OUT, -1], load: ['SFBool', IO, true] } },
+    init: BR.snd.init, receive: BR.snd.receive,
+    tick(n, now) {
+      let what = BR.td.tick(n, now); const au = n._au, C = BR.clip; if (!au) return; const st = BR.td.state(n);
+      if (!what && BR.clip.autostart(n, st)) { st.auto = true; st.t0 = now; st.pausedAcc = 0; BR.fire(n, 'isActive', true); BR.fire(n, 'elapsedTime', 0); what = 'start'; }
+      if (what === 'start') { st.pos = 0; C.play(n, 0); } else if (what === 'pause') { st.pos = C.pos(n); C.halt(n); } else if (what === 'resume') C.play(n, st.pos || 0); else if (what === 'stop') C.halt(n);
+      else if (n.f.isActive && n._ended) { n._ended = false; BR.td.end(n, now); C.halt(n); }
+    },
+  });
+  BR.clip = {
+    /* 19775-1 8.2: a looping clip whose startTime and stopTime are left at 0 is active from the moment the world loads, once. BR.td only starts on a startTime above 0. */
+    autostart: (n, st) => { const f = n.f; return !f.isActive && !st.auto && f.enabled !== false && !!f.loop && f.startTime <= 0 && f.stopTime <= 0 && !!(f.url && f.url.length); },
+    async load(n) {
+      const au = n._au, urls = (n.f.url || []).slice(), key = JSON.stringify(urls); if (!au || au._url === key) return; au._url = key; let b = null;
+      for (const u of urls) { try { const r = await fetch(BR.resolveUrl(u)); b = await au.c.decodeAudioData(await r.arrayBuffer()); break; } catch (e) { /* the next url */ } }
+      if (au._url !== key) return;   // the url changed while this one was loading
+      au.buf = b; BR.fire(n, 'duration_changed', b ? b.duration : -1); if (b && n.f.isActive && !au.src) BR.clip.play(n, 0);
+    },
+    play(n, at) {
+      const au = n._au, f = n.f; if (!au) return; BR.clip.halt(n); if (!au.buf) return;
+      const s = au.c.createBufferSource(), rate = f.pitch > 0 ? f.pitch : 1; s.buffer = au.buf; s.loop = !!f.loop; s.playbackRate.value = rate; s.connect(au.out);
+      s.onended = () => { if (au.src === s) { au.src = null; n._ended = true; } };
+      au.t0 = au.c.currentTime - at / rate; au.src = s; s.start(0, at % au.buf.duration);
+    },
+    halt(n) { const au = n._au; if (au && au.src) { const s = au.src; au.src = null; s.onended = null; try { s.stop(); s.disconnect(); } catch (e) { /* not started */ } } },
+    pos: (n) => { const au = n._au; return au && au.src ? (au.c.currentTime - au.t0) * (n.f.pitch > 0 ? n.f.pitch : 1) : 0; },
+  };
+  BR.snd.types.AudioClip = {
+    source: true,
+    apply(n) { const au = n._au, f = n.f; if (!au) return; au.out.gain.value = f.gain; if (f.load !== false) BR.clip.load(n); if (au.src) { au.src.playbackRate.value = f.pitch > 0 ? f.pitch : 1; au.src.loop = !!f.loop; } },
+  };
+}
 
 /* AudioDestination (Sound level 2): AudioDestination node represents the final audio destination and is what user ultimately hears, typically from the speakers of user device.
    Field table generated from X3DUOM 4.0 by driver.py scaffold; the behaviour below is hand written. */
@@ -11259,7 +11307,7 @@ R.bridge.three = R.bridge.three || { build: {}, geometry: {}, changed: {} };
   for (const t of ['Sound', 'Analyser', 'SpatialSound', 'ListenerPointSource']) if (!T3.build[t]) T3.build[t] = (body, n, parent) => { const sp = BR.specs.get(t); return sp && sp.build ? sp.build(body, n, parent) : null; };
 }
 
-/* ---- Sound (Sound level 1, the classic X3D sound) and AudioClip -------------------------------------------------------------------------------------------------------------------------
+/* ---- Sound (Sound level 1, the classic X3D sound); AudioClip is shared: x3d.webgpu/bridge/src/nodes/AudioClip.js -------------------------------------------------------------------------------------------------------------------------
    The shared reader holds only the field tables of these two; the audio is defined here, the way X_ITE 16.6.0 builds it (Sound.js in x_ite.js, read 27 Nov 2026), so the two can be compared
    signal for signal. Graph of a Sound: in (intensity 0..1, two channels, explicit) -> splitter -> four gains (front left and right straight, back left and right crossed) -> merger -> out;
    with spatialize = FALSE: in -> one stereo gain -> out. Once a frame the loudness is set from the listener's place between two ellipsoids (minBack/minFront: full level inside; maxBack/maxFront:
@@ -11326,39 +11374,6 @@ R.bridge.three = R.bridge.three || { build: {}, geometry: {}, changed: {} };
     },
   };
   if (!R.bridge.three.build.Sound) R.bridge.three.build.Sound = (body, n, parent) => BR.specs.get('Sound').build(body, n, parent);
-
-  /* AudioClip: the first url that decodes is held as an AudioBuffer and played by a buffer source from startTime to stopTime (the clock is BR.td, the one the other sound sources use), again
-     and again with loop, at pitch times the recorded speed; duration_changed is the length in seconds (-1 until it is known). gain is the source's level (X3D 4.0). */
-  BR.node('AudioClip', {
-    extend: { AudioClip: { enabled: ['SFBool', IO, true], gain: ['SFFloat', IO, 1], pauseTime: ['SFTime', IO, 0], resumeTime: ['SFTime', IO, 0], isPaused: ['SFBool', OUT, false], elapsedTime: ['SFTime', OUT, 0],
-                           duration_changed: ['SFTime', OUT, -1], load: ['SFBool', IO, true] } },
-    init: BR.snd.init, receive: BR.snd.receive,
-    tick(n, now) {
-      const what = BR.td.tick(n, now), au = n._au, C = BR.clip; if (!au) return; const st = BR.td.state(n);
-      if (what === 'start') { st.pos = 0; C.play(n, 0); } else if (what === 'pause') { st.pos = C.pos(n); C.halt(n); } else if (what === 'resume') C.play(n, st.pos || 0); else if (what === 'stop') C.halt(n);
-      else if (n.f.isActive && n._ended) { n._ended = false; BR.td.end(n, now); C.halt(n); }
-    },
-  });
-  BR.clip = {
-    async load(n) {
-      const au = n._au, urls = (n.f.url || []).slice(), key = JSON.stringify(urls); if (!au || au._url === key) return; au._url = key; let b = null;
-      for (const u of urls) { try { const r = await fetch(BR.resolveUrl(u)); b = await au.c.decodeAudioData(await r.arrayBuffer()); break; } catch (e) { /* the next url */ } }
-      if (au._url !== key) return;   // the url changed while this one was loading
-      au.buf = b; BR.fire(n, 'duration_changed', b ? b.duration : -1); if (b && n.f.isActive && !au.src) BR.clip.play(n, 0);
-    },
-    play(n, at) {
-      const au = n._au, f = n.f; if (!au) return; BR.clip.halt(n); if (!au.buf) return;
-      const s = au.c.createBufferSource(), rate = f.pitch > 0 ? f.pitch : 1; s.buffer = au.buf; s.loop = !!f.loop; s.playbackRate.value = rate; s.connect(au.out);
-      s.onended = () => { if (au.src === s) { au.src = null; n._ended = true; } };
-      au.t0 = au.c.currentTime - at / rate; au.src = s; s.start(0, at % au.buf.duration);
-    },
-    halt(n) { const au = n._au; if (au && au.src) { const s = au.src; au.src = null; s.onended = null; try { s.stop(); s.disconnect(); } catch (e) { /* not started */ } } },
-    pos: (n) => { const au = n._au; return au && au.src ? (au.c.currentTime - au.t0) * (n.f.pitch > 0 ? n.f.pitch : 1) : 0; },
-  };
-  BR.snd.types.AudioClip = {
-    source: true,
-    apply(n) { const au = n._au, f = n.f; if (!au) return; au.out.gain.value = f.gain; if (f.load !== false) BR.clip.load(n); if (au.src) { au.src.playbackRate.value = f.pitch > 0 ? f.pitch : 1; au.src.loop = !!f.loop; } },
-  };
 }
 
 R.bridge.three = R.bridge.three || { build: {}, geometry: {}, changed: {} };
@@ -12092,6 +12107,21 @@ class Body {
     for (;;) { const { done, value } = await rd.read(); if (done) break; total += value.length; if (total > max * 4) { rd.cancel(); throw new Error('the unzipped file is larger than ' + max * 4 + ' bytes'); } parts.push(value); }
     return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
   }
+  /* an Inline may name a glTF file (19775-1 9.2.2 lets a browser read other formats). The loader comes from the page: window.THREE_JSM.GLTFLoader, with MeshoptDecoder when the file needs it. */
+  async loadGltf(url, max) {
+    const J = (typeof window !== 'undefined' && window.THREE_JSM) || {}; if (!J.GLTFLoader) throw new Error('GLTFLoader is not on the page (window.THREE_JSM.GLTFLoader)');
+    const res = await fetch(url); if (!res.ok) throw new Error(res.status + ' for ' + url);
+    const data = await res.arrayBuffer(); if (data.byteLength > max) throw new Error('the file is larger than ' + max + ' bytes');
+    const loader = new J.GLTFLoader(); if (J.MeshoptDecoder) loader.setMeshoptDecoder(J.MeshoptDecoder);
+    const base = /^(blob|data):/.test(url) ? '' : url.slice(0, url.lastIndexOf('/') + 1);
+    const g = await new Promise((ok, no) => loader.parse(data, base, ok, no));
+    g.scene.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    return g.scene;
+  }
+  disposeGltf(o) {
+    o.removeFromParent();
+    o.traverse((m) => { if (m.geometry) m.geometry.dispose(); for (const x of [].concat(m.material || [])) { for (const v of Object.values(x)) if (v && v.isTexture) v.dispose(); x.dispose(); } });
+  }
   async loadInline(n, r) {
     if (r.dead || r.loaded || r.loading) return; const urls = n.f.url || []; if (!urls.length) return;
     if (r.chain.filter((x) => x.type === 'Inline').length > 8) { this.note('Inline ' + (n.def || '') + ': nested more than 8 deep, not loaded'); return; }
@@ -12102,7 +12132,12 @@ class Body {
         try {
           const url = this.resolve(u, n.base || this.baseUrl);
           if (r.chain.some((x) => x !== n && x.type === 'Inline' && x._inlineUrl === url)) throw new Error('the file includes itself');
-          n._inlineUrl = url; const text = await this.fetchText(url, 32e6); if (stale()) return;
+          n._inlineUrl = url;
+          if (/\.(glb|gltf)(\?|#|$)/i.test(url)) {
+            const g = await this.loadGltf(url, 64e6); if (stale()) { this.disposeGltf(g); return; }
+            r.gltf = g; r.tn.add(g); this.inlines.add(r); r.loaded = true; this.clipDirty = true; return;
+          }
+          const text = await this.fetchText(url, 32e6); if (stale()) return;
           const sc = await X3DSAI.B.createX3DFromString(text, url); if (stale()) { this.releaseWorld(sc._world); return; }   // the parse has put the file's TimeSensors and DEFs on the page: taken off again
           r.world = sc._world; r.defKeys = this.defsOf(r.world); this.inlines.add(r);
           try { for (const root of r.world.children) r.kids.push(this.build(root, r.tn, r.chain)); } catch (e) { this.unloadInline(r, true); throw e; }
@@ -12118,7 +12153,7 @@ class Body {
     const cur = X3DSAI.B.currentScene; if (cur && cur._world) for (const k of this.defsOf(world)) cur._world.defs.delete(k);
   }
   unloadInline(r, keepGen) {
-    if (!keepGen) r.gen++; for (const k of r.kids) this.disposeRec(k); r.kids = []; if (r.world) this.releaseWorld(r.world); r.world = null; r.loaded = false; r.loading = false; r.defKeys = null; this.clipDirty = true;
+    if (!keepGen) r.gen++; for (const k of r.kids) this.disposeRec(k); r.kids = []; if (r.gltf) { this.disposeGltf(r.gltf); r.gltf = null; } if (r.world) this.releaseWorld(r.world); r.world = null; r.loaded = false; r.loading = false; r.defKeys = null; this.clipDirty = true;
   }
   /* every node of the page: the main file's and those of the Inline files that are loaded (the scans for the users of a texture, a font, a fog coordinate look here) */
   allNodes() { const out = this.world ? this.world.nodes.slice() : []; for (const r of this.inlines || []) if (r.world) for (const x of r.world.nodes) out.push(x); return out; }
@@ -12557,7 +12592,7 @@ class Body {
     r.kids = node.f.children.map((c) => this.build(c, r.tn, r.chain)); if (node.type === 'Switch') this.applySwitch(node); if (node.type === 'LOD') r.level = -1; this.clipDirty = true;
   }
   disposeRec(k) {
-    if (!k) return; k.dead = true; (k.kids || []).forEach((x) => this.disposeRec(x)); if (k.world) { this.releaseWorld(k.world); k.world = null; } if (this.inlines) this.inlines.delete(k);
+    if (!k) return; k.dead = true; (k.kids || []).forEach((x) => this.disposeRec(x)); if (k.gltf) { this.disposeGltf(k.gltf); k.gltf = null; } if (k.world) { this.releaseWorld(k.world); k.world = null; } if (this.inlines) this.inlines.delete(k);
     if (k.tn && k.node && k.node.type !== 'Viewpoint' && k.node.type !== 'OrthoViewpoint') this.disposeObj(k.tn); if (k.node && this.rec.get(k.node.id) === k) this.rec.delete(k.node.id);   // a USE'd node has one entry: only its own record is taken out
   }
   adopt(node, parentNode) {
