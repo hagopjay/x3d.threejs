@@ -1,5 +1,6 @@
 // The X3D reader, the X3DUOM 4.1 catalogue and the writer run without WebGL: every sample and every Node Zoo scene
 // must parse, write back, and parse again to the same node census; X3D JSON must round-trip the same way.
+import { classicVrmlToXml, isClassicVrml } from '../../src/bridge/vrml';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -60,8 +61,9 @@ describe.skipIf(!zoo.length)('Node Zoo', () => {
   it('X3D JSON round-trips every scene (XML -> JSON -> XML keeps the node census and ROUTEs)', () => {
     const bad: string[] = [];
     for (const e of zoo) {
-      const xml = fs.readFileSync(path.join(zooDir, e.file), 'utf8');
+      let xml = fs.readFileSync(path.join(zooDir, e.file), 'utf8');
       try {
+        if (isClassicVrml(xml)) xml = classicVrmlToXml(xml, CAT); // the JSON writer reads XML, as for any opened .wrl
         const a = R.parseX3D(xml);
         const b = R.parseX3D(x3dJsonToXml(x3dXmlToJson(xml, CAT)));
         const ca = JSON.stringify(census(a)), cb = JSON.stringify(census(b));

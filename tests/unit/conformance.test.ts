@@ -63,17 +63,17 @@ describe('NavigationInfo bind stack (19775-1 7.2.2)', () => {
   it('binds the first at load, moves a bound node to the top, and rebinds the one under it on unbind', () => {
     const w = R.parseX3D(scene(`<NavigationInfo DEF="N1" type='"EXAMINE"'/><NavigationInfo DEF="N2" type='"WALK"'/><NavigationInfo DEF="N3" type='"FLY"'/>`));
     const [n1, n2, n3] = ['N1', 'N2', 'N3'].map((d) => def(w, d));
-    const first = () => w.nodes.find((n: any) => n.type === 'NavigationInfo');
+    const bound = () => (globalThis as any).__bridge.boundNav(w);
     expect(n1.f.isBound).toBe(true);
     fire(n2, 'set_bind', true);
     expect([n1.f.isBound, n2.f.isBound]).toEqual([false, true]);
-    expect(first()).toBe(n2);
+    expect(bound()).toBe(n2);
     fire(n3, 'set_bind', true);
     fire(n2, 'set_bind', false);            // buried: taken out silently
     expect(n3.f.isBound).toBe(true);
     fire(n3, 'set_bind', false);            // top: the one under it (N1) is bound again
     expect([n1.f.isBound, n3.f.isBound]).toEqual([true, false]);
-    expect(first()).toBe(n1);
+    expect(bound()).toBe(n1);
     expect(w.navStack).toEqual([n1]);
   });
 });

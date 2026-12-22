@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="4.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" xsd:noNamespaceSchemaLocation="https://www.web3d.org/specifications/x3d-4.0.xsd">
+  <head><meta name="title" content="NavigationInfoBind.x3d"/><meta name="description" content="NavigationInfo bind stack: binding a second NavigationInfo with headlight FALSE turns the headlight off; unbinding it brings the first back"/></head>
+  <Scene>
+    <NavigationInfo DEF="N1" headlight="true"/>
+    <NavigationInfo DEF="N2" headlight="false"/>
+    <Viewpoint position="0 0 8"/>
+    <DirectionalLight direction="0 -1 0" intensity="0.3"/>
+    <Shape><Appearance><Material diffuseColor="0.9 0.8 0.3"/></Appearance><Sphere radius="2"/></Shape>
+  </Scene>
+</X3D>
