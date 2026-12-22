@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `Inline` reads `.glb` / `.gltf` (x3d.loom three.js bridge).
+- A looping `AudioClip` with no `startTime` starts at load, and audio resumes on the first click, tap or key.
+
 ## 1.0.0 (18 Dec 2026): x3d.threejs
 
 First release as a standalone repository, from the X3D-Three 4.1 Studio bundle of 9 Dec 2026. Engine: x3d.loom `8d7079c` (three.js bridge body, shared reader, X3DUOM 4.1 catalogue, x3d.export writer and walkThree), three.js r187.
