@@ -6,6 +6,7 @@
 - Two departures from ISO/IEC 19775-1, found by drawing two files that mean the same scene and comparing the pictures (hardening section 13, `tests/e2e/laws.spec.ts`):
   - A lamp with `global` FALSE lit the whole world. It now lights only the shapes under its parent group (17.2.1).
   - `Cylinder` drew its side with `side` FALSE (13.3.3).
+- A `UNIT` statement for angles is applied: rotations, fields of view and other angles are read in the declared unit (4.3.6). Other units are still only reported.
 
 ### Changed
 - A full extraction from x3d.loom passes again. Viewpoint and NavigationInfo bind stacks are now x3d.loom's; the viewer keeps only its camera moves (`Body.moveTo`). Four new Node Zoo scenes.

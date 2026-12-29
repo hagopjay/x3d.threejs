@@ -18,6 +18,7 @@
 // 13. Found by "proved equal, drawn differently" (two files that mean the same scene, drawn by this engine, compared):
 //     a. A lamp with global FALSE lit the whole world. It now lights only the shapes under its parent group (19775-1 17.2.1).
 //     b. Cylinder drew its side with side FALSE.
+// 14. UNIT statements for angles, which the reader reported and did not apply.
 
 (function (G) {
   const THREE = G.THREE;
@@ -564,4 +565,39 @@
     geo.setIndex(keep); geo.clearGroups(); for (const gr of groups) geo.addGroup(...gr);
     return geo;
   };
+
+  // ---------------------------------------------------------------------------
+  // 14. UNIT category='angle' (19775-1 4.3.6): the file is read with its angles in radians
+  // ---------------------------------------------------------------------------
+  {
+    const ANGLES = new Set(['creaseAngle', 'beamWidth', 'cutOffAngle', 'startAngle', 'endAngle', 'minAngle', 'maxAngle', 'axis1Angle', 'axis2Angle', 'axis3Angle', 'diskAngle', 'skyAngle', 'groundAngle', 'coneInnerAngle', 'coneOuterAngle']);
+    const kind = (node, field) => {   // 'all' numbers are angles, every 'fourth' one is, or none
+      const d = R.DEFS[node] && R.DEFS[node][field], t = d && d[0];
+      if (t === 'SFRotation' || t === 'MFRotation') return 'fourth';
+      if (ANGLES.has(field) || (field === 'fieldOfView' && !/^Ortho|^TextureProjectorParallel$/.test(node)) || (field === 'rotation' && node === 'TextureTransform')
+        || (field === 'offset' && node === 'CylinderSensor') || (field === 'angle' && node === 'ConeEmitter')) return 'all';
+      return null;
+    };
+    const toRadians = (text) => {
+      if (typeof text !== 'string' || !/<unit\b/.test(text)) return text;
+      const doc = new DOMParser().parseFromString(text, 'application/xml'); if (doc.getElementsByTagName('parsererror').length) return text;
+      const unit = [...doc.getElementsByTagName('unit')].find((u) => u.getAttribute('category') === 'angle'), k = unit ? Number(unit.getAttribute('conversionFactor')) : 1;
+      if (!(k > 0) || k === 1) return text;
+      const scale = (e, name, how) => {
+        const v = e.getAttribute(name); if (!how || !v || !v.trim()) return;
+        e.setAttribute(name, v.trim().split(/[\s,]+/).map((x, i) => (how === 'all' || i % 4 === 3 ? String(Number(x) * k) : x)).join(' '));
+      };
+      const rotations = new Set();   // "prototype field" pairs that hold rotations
+      for (const p of doc.querySelectorAll('ProtoDeclare > ProtoInterface > field, ExternProtoDeclare > field')) {
+        if (!/^[SM]FRotation$/.test(p.getAttribute('type'))) continue;
+        const proto = p.closest('ProtoDeclare, ExternProtoDeclare'); rotations.add(proto.getAttribute('name') + ' ' + p.getAttribute('name')); scale(p, 'value', 'fourth');
+      }
+      for (const v of doc.getElementsByTagName('fieldValue')) if (v.parentElement && rotations.has(v.parentElement.getAttribute('name') + ' ' + v.getAttribute('name'))) scale(v, 'value', 'fourth');
+      for (const e of doc.getElementsByTagName('*')) if (R.DEFS[e.nodeName]) for (const a of [...e.attributes]) scale(e, a.name, kind(e.nodeName, a.name));
+      unit.setAttribute('conversionFactor', '1');
+      return new XMLSerializer().serializeToString(doc);
+    };
+    const parse = R.parseX3D;
+    R.parseX3D = Object.assign(function (text) { return parse.call(this, toRadians(text)); }, parse);
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
