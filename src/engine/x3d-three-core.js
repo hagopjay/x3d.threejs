@@ -207,6 +207,7 @@ function parseX3D(text) {
     if (ta !== tb) { ctx.warnings.push(`ROUTE ${label}: ${ta} cannot feed ${tb}.`); continue; }
     const r = { from: a, fromField: from, to: b, toField: to, label, discrete: /^(SFBool|SFTime|SFInt32|SFString)$/.test(ta) };
     (a.out ||= {})[from] ||= [];
+    if (a.out[from].some((q) => q.to === b && q.toField === to)) continue;        // the same ROUTE written twice is one ROUTE (19775-1 4.4.8.2)
     a.out[from].push(r);
     routes.push(r);
   }
@@ -303,13 +304,26 @@ function receive(node, field, value) {
     return;
   }
   if (node.type === 'TimeSensor' && node.state && node.state.active) {
-    if (field === 'startTime' || field === 'cycleInterval') return;               // ignored while active
+    if (field === 'startTime') return;                                            // ignored while active; a new cycleInterval is taken at the next tick, which keeps the place in the cycle
     if (field === 'stopTime' && value <= node.f.startTime) return;
   }
-  node.f[field] = clone(value);
+  node.f[field] = fitValue(node, field, value);
   node.version = (node.version || 0) + 1;
   if (R.hooks.changed) { R.rx = true; try { R.hooks.changed(node, field); } finally { R.rx = false; } }     // R.rx: the callbacks of this field are raised once, by emit below (an inputOutput echo is one event, as in X_ITE)
   events.emit(node, field, value);
+  // a TimeSensor answers an event in the timestamp in which it came, not one frame later (unless its isActive has already gone out in this timestamp: 4.4.8.3)
+  if (node.type === 'TimeSensor' && CLOCK_INPUTS.has(field) && events.ts && !events.firedOut.has(node.id + '.isActive')) R.tickTimeSensor(node, events.ts);
+}
+const CLOCK_INPUTS = new Set(['startTime', 'enabled', 'loop', 'pauseTime', 'resumeTime']);
+/* The reader keeps some lists flat (typed arrays) and others as lists of vectors, by field. An event carries the shape of the field it left, so it is turned into the shape of the field it enters. */
+const WIDTH = { MFVec2f: 2, MFVec3f: 3, MFColor: 3, MFVec4f: 4, MFRotation: 4, MFColorRGBA: 4 };
+function fitValue(node, field, value) {
+  const T = FLAT[node.type + '.' + field], w = WIDTH[fieldType(node, field)];
+  if (!w) return clone(value);
+  if (T) return ArrayBuffer.isView(value) ? value : Array.isArray(value) && Array.isArray(value[0]) ? T.from(value.flat()) : clone(value);
+  if (!ArrayBuffer.isView(value)) return clone(value);
+  const out = []; for (let i = 0; i + w <= value.length; i += w) out.push(Array.from(value.subarray(i, i + w)));
+  return out;
 }
 function rgb2hsv([r, g, b]) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;
@@ -353,20 +367,23 @@ function tickTimeSensor(n, now) {
   if (!st.active) {
     if (now >= f.startTime && !(stopValid && now >= f.stopTime) && (f.loop || now < f.startTime + ci)) {
       st.active = true; f.isActive = true; events.emit(n, 'isActive', true);
+      st.origin = f.startTime; st.ci = ci;
       st.cycle = Math.floor((now - f.startTime) / ci);
-      f.cycleTime = now; events.emit(n, 'cycleTime', now);
+      f.cycleTime = st.origin + st.cycle * ci; events.emit(n, 'cycleTime', f.cycleTime);      // the moment the cycle began, not the moment of the frame that sees it (8.4.1)
     } else return;
   }
-  const elapsed = now - f.startTime;
-  let frac, ending = false;
-  if (stopValid && now >= f.stopTime) { ending = true; const e = f.stopTime - f.startTime, k = e / ci; frac = k - Math.floor(k); if (frac === 0 && e > 0) frac = 1; }
-  else if (!f.loop && elapsed >= ci) { ending = true; frac = 1; }
+  if (st.ci !== ci) { st.origin = st.last - (st.last - st.origin) / st.ci * ci; st.ci = ci; }   // a new cycleInterval: go on from the same place in the cycle (8.4.1)
+  st.last = now;
+  const elapsed = now - f.startTime, k = (now - st.origin) / ci, c = Math.floor(k);
+  let frac, ending = false, t = now;
+  if (stopValid && now >= f.stopTime) { ending = true; t = f.stopTime; const e = (t - st.origin) / ci; frac = e - Math.floor(e); if (frac === 0 && e > 0) frac = 1; }
+  else if (!f.loop && c > st.cycle) { ending = true; t = st.origin + (st.cycle + 1) * ci; frac = 1; }   // without loop it ends with the cycle it is in, which need not be the first
   else {
-    const k = elapsed / ci; frac = k - Math.floor(k); if (frac === 0 && elapsed > 0) frac = 1;
-    const c = Math.floor(k); if (c !== st.cycle) { st.cycle = c; f.cycleTime = now; events.emit(n, 'cycleTime', now); }
+    frac = k - c; if (frac === 0 && elapsed > 0) frac = 1;
+    if (c !== st.cycle) { st.cycle = c; f.cycleTime = st.origin + c * ci; events.emit(n, 'cycleTime', f.cycleTime); }
   }
   f.fraction_changed = frac; events.emit(n, 'fraction_changed', frac);
-  f.time = now; events.emit(n, 'time', now);
+  f.time = t; events.emit(n, 'time', t);
   f.elapsedTime = elapsed; events.emit(n, 'elapsedTime', elapsed);
   if (ending) { st.active = false; f.isActive = false; events.emit(n, 'isActive', false); }
 }
@@ -427,6 +444,7 @@ Object.assign(DEFS, {
   BooleanFilter: { set_boolean: ['SFBool', IN, false], inputTrue: ['SFBool', OUT, false], inputFalse: ['SFBool', OUT, false], inputNegate: ['SFBool', OUT, false] },
   BooleanSequencer: { key: ['MFFloat', IO, []], keyValue: ['MFBool', IO, []], set_fraction: ['SFFloat', IN, 0], value_changed: ['SFBool', OUT, false], next: ['SFBool', IN, false], previous: ['SFBool', IN, false] },
 });
+Object.assign(DEFS.IntegerSequencer, { next: ['SFBool', IN, false], previous: ['SFBool', IN, false] });
 // a Coordinate inside a VolumeEmitter is the emitter's own, and ColorRGBA inside a ParticleSystem is its colour ramp
 Object.assign(CONTAINER, { PointSet: 'geometry', TextureCoordinate3D: 'texCoord', PixelTexture: 'texture', VolumeEmitter: 'emitter' });
 DEFS.Appearance.alphaMode = ['SFString', IO, 'AUTO']; DEFS.Appearance.metadata = ['SFNode', IO, null];
@@ -440,10 +458,11 @@ receive = function (node, field, value) {
     node.f.inputNegate = !v; events.emit(node, 'inputNegate', !v);
     return;
   }
-  if (node.type === 'BooleanSequencer' && (field === 'set_fraction' || field === 'next' || field === 'previous')) {
+  if ((node.type === 'BooleanSequencer' || node.type === 'IntegerSequencer') && (field === 'set_fraction' || field === 'next' || field === 'previous')) {
     const k = node.f.key, kv = node.f.keyValue, N = Math.min(k.length, kv.length);
     if (!N) return;
     let i;
+    if (field !== 'set_fraction' && !value) return;                               // next and previous listen to TRUE only
     if (field === 'set_fraction') { const fr = value; i = 0; if (fr >= k[N - 1]) i = N - 1; else if (fr > k[0]) { while (i < N - 1 && fr >= k[i + 1]) i++; } }
     else { const cur = node.state && node.state.i != null ? node.state.i : -1; i = field === 'next' ? (cur + 1) % N : (cur - 1 + N) % N; }
     node.state = node.state || {}; node.state.i = i;
@@ -998,7 +1017,11 @@ BR.TR = { toA: (r) => BR.q.fromRot(r), fromA: (q) => BR.q.toRot(q), lerp: (a, b,
     receive(n, field, v) {
       const st = n._fl; if (!st) return false;
       if (field === 'set_value') { const a = T.toA(v); for (let i = 1; i < st.buf.length; i++) st.buf[i] = cp(a); if (!st.active) st.last = events.ts; out(T, n, a); setActive(n, true); return true; }
-      if (field === 'set_destination') { const a = T.toA(v); fit(st, a.length); st.buf[0] = a; if (!st.active) st.last = events.ts; setActive(n, true); return true; }
+      if (field === 'set_destination') {
+        const a = T.toA(v); fit(st, a.length); st.buf[0] = a; if (!st.active) st.last = events.ts;
+        if (!n.f.tau) { for (let i = 1; i < st.buf.length; i++) st.buf[i] = cp(a); out(T, n, a); return true; }   // tau 0: the value goes straight through, in the same timestamp
+        setActive(n, true); return true;
+      }
       return false;
     },
     tick(n, now) {
@@ -4129,7 +4152,7 @@ BR.node('GeoProximitySensor', {
     }
     const same = (a, b) => a && b && a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-9);
     const out = (all) => {
-      if (all || !same(n._pos, pos)) { BR.fire(n, 'geoCoord_changed', Array.from(BR.geo.geoOf(n, pos))); BR.fire(n, 'position_changed', pos); }
+      if (all || !same(n._pos, pos)) { if (n.type === 'GeoProximitySensor') BR.fire(n, 'geoCoord_changed', Array.from(BR.geo.geoOf(n, pos))); BR.fire(n, 'position_changed', pos); }
       if (all || !same(n._ori, ori)) BR.fire(n, 'orientation_changed', ori);
       if (all || !same(n._cor, cor)) BR.fire(n, 'centerOfRotation_changed', cor);
       n._pos = pos; n._ori = ori; n._cor = cor;
@@ -4142,6 +4165,9 @@ BR.node('GeoProximitySensor', {
     }
   },
 });
+
+/* ProximitySensor (EnvironmentalSensor level 1): the box test of the sensor above, without the geographic output. Its fields are in the reader's own table. */
+BR.node('ProximitySensor', { build(body, n, parent) { n._tn = parent; return null; }, tick(n, now) { BR.specs.get('GeoProximitySensor').tick(n, now); } });
 
 /* GeoTouchSensor (Geospatial level 1): GeoTouchSensor returns geographic coordinates for the object being selected.
    Field table generated from X3DUOM 4.0 by driver.py scaffold; the behaviour below is hand written. */
@@ -10680,7 +10706,7 @@ R.bridge.three = R.bridge.three || { build: {}, geometry: {}, changed: {} };
     return out;
   };
   /* GeoProximitySensor: the viewer's position, orientation and centre of rotation in the frame of the group it sits in (nodes/GeoProximitySensor.js, with three.js matrices) */
-  T3.build.GeoProximitySensor = (body, n, parent) => { n._tn = parent; return null; };
+  T3.build.GeoProximitySensor = T3.build.ProximitySensor = (body, n, parent) => { n._tn = parent; return null; };
   const ps = BR.specs.get('GeoProximitySensor');
   if (ps) ps.tick = (n, now) => {
     const body = BR.body, f = n.f; if (!body || !n._tn || !body.pose) return;
@@ -10697,7 +10723,7 @@ R.bridge.three = R.bridge.three || { build: {}, geometry: {}, changed: {} };
     }
     const same = (a, b) => a && b && a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-9);
     const out = (all) => {
-      if (all || !same(n._pos, pos)) { BR.fire(n, 'geoCoord_changed', Array.from(G.geoOf(n, pos))); BR.fire(n, 'position_changed', pos); }
+      if (all || !same(n._pos, pos)) { if (n.type === 'GeoProximitySensor') BR.fire(n, 'geoCoord_changed', Array.from(G.geoOf(n, pos))); BR.fire(n, 'position_changed', pos); }
       if (all || !same(n._ori, ori)) BR.fire(n, 'orientation_changed', ori);
       if (all || !same(n._cor, cor)) BR.fire(n, 'centerOfRotation_changed', cor);
       n._pos = pos; n._ori = ori; n._cor = cor;
@@ -12671,7 +12697,7 @@ class Body {
   allNodes() { const out = this.world ? this.world.nodes.slice() : []; for (const r of this.inlines || []) if (r.world) for (const x of r.world.nodes) out.push(x); return out; }
   buildGroup(n, parent, chain) {
     const o = new THREE.Group(); o.name = n.def || n.type; parent.add(o);
-    const r = { node: n, tn: o, kids: [], chain: [n, ...chain] }; this.rec.set(n.id, r); o.userData.node = n;   // the pointer layer finds the object of a group from its node
+    const r = { node: n, tn: o, kids: [], chain: [n, ...chain] }; this.rec.set(n.id, r); this.addUse(n, r); o.userData.node = n;   // the pointer layer finds the object of a group from its node
     if (n.type === 'Transform') this.applyTransform(n, o);
     if (n.type === 'Billboard') (this.billboards ||= []).push(r);   // turned toward the eye every frame (updateView)
     if (n.type === 'LOD') { (this.lods ||= []).push(r); r.level = -1; }
@@ -12688,7 +12714,10 @@ class Body {
     const m = new M().multiplyMatrices(t(f.translation), t(c)).multiply(q(f.rotation)).multiply(q(sr)).multiply(new M().makeScale(f.scale[0], f.scale[1], f.scale[2])).multiply(q(srInv)).multiply(t([-c[0], -c[1], -c[2]]));
     o.matrixAutoUpdate = false; o.matrix.copy(m); o.matrixWorldNeedsUpdate = true;
   }
-  applySwitch(n) { const r = this.rec.get(n.id); if (r) r.kids.forEach((k, i) => { if (k && k.tn && k.node.type !== 'Viewpoint' && k.node.type !== 'OrthoViewpoint') k.tn.visible = i === n.f.whichChoice && k.node.f.visible !== false; }); }   // a Viewpoint child's object is its parent's: leave it alone
+  /* a node with DEF and USE is drawn once for each use: a change reaches all of them (19775-1 4.4.3). `rec` holds the last use, `uses` every one that is still drawn */
+  addUse(n, r) { this.uses ||= new Map(); const s = this.uses.get(n.id) || []; this.uses.set(n.id, [...s.filter((x) => x.node === n && !x.dead && x.tn.parent), r]); }
+  usesOf(n) { const s = ((this.uses && this.uses.get(n.id)) || []).filter((x) => x.node === n && !x.dead), r = this.rec.get(n.id); return r && !s.includes(r) ? [...s, r] : s; }
+  applySwitch(n) { for (const r of this.usesOf(n)) r.kids.forEach((k, i) => { if (k && k.tn && k.node.type !== 'Viewpoint' && k.node.type !== 'OrthoViewpoint') k.tn.visible = i === n.f.whichChoice && k.node.f.visible !== false; }); }   // a Viewpoint child's object is its parent's: leave it alone
 
   /* ---------------------------------------------------------------- shapes */
   buildShape(n, parent, chain) {
@@ -13053,7 +13082,7 @@ class Body {
       return;
     }
     if (t === 'Switch' && field === 'whichChoice') this.applySwitch(node);
-    else if (t === 'Transform' && field !== 'children') { const r = this.rec.get(node.id); if (r && r.tn) { this.applyTransform(node, r.tn); } }
+    else if (t === 'Transform' && field !== 'children') { for (const r of this.usesOf(node)) if (r.tn) this.applyTransform(node, r.tn); }
     else if (field === 'children' && this.rec.get(node.id) && this.rec.get(node.id).kids) this.rebuildGroup(node);   // Group, Switch, Transform, Billboard, LOD, Anchor, Collision, StaticGroup
     else if (t === 'Material') for (const m of this.matMeshes(node)) { if (this.isPlain(m)) this.refreshPlain(m.material, node, !!m.geometry.attributes.color); else this.refreshPhong(m.material, node); }
     else if (t === 'PhysicalMaterial') for (const m of this.matMeshes(node)) { if (this.isPlain(m)) this.refreshPlain(m.material, node, !!m.geometry.attributes.color); else this.refreshPBR(m.material, node); }
@@ -13098,10 +13127,12 @@ class Body {
   }
   disposeObj(o) { o.removeFromParent(); o.traverse((x) => { if (x.geometry) x.geometry.dispose(); if (x.material) { R.bridge.three.cube.drop(this, x.material); x.material.dispose(); } }); }
   rebuildGroup(node) {
-    const r = this.rec.get(node.id); if (!r) return;
-    for (const k of r.kids) this.disposeRec(k);
-    this.clips = (this.clips || []).filter((cl) => cl.parent !== r.tn);   // the ClipPlanes of this group are built again below
-    r.kids = node.f.children.map((c) => this.build(c, r.tn, r.chain)); if (node.type === 'Switch') this.applySwitch(node); if (node.type === 'LOD') r.level = -1; this.clipDirty = true;
+    for (const r of this.usesOf(node)) {
+      for (const k of r.kids) this.disposeRec(k);
+      this.clips = (this.clips || []).filter((cl) => cl.parent !== r.tn);   // the ClipPlanes of this group are built again below
+      r.kids = node.f.children.map((c) => this.build(c, r.tn, r.chain));
+    }
+    const r = this.rec.get(node.id); if (!r) return; if (node.type === 'Switch') this.applySwitch(node); if (node.type === 'LOD') r.level = -1; this.clipDirty = true;
   }
   disposeRec(k) {
     if (!k) return; k.dead = true; (k.kids || []).forEach((x) => this.disposeRec(x)); if (k.gltf) { this.disposeGltf(k.gltf); k.gltf = null; } if (k.world) { this.releaseWorld(k.world); k.world = null; } if (this.inlines) this.inlines.delete(k);
