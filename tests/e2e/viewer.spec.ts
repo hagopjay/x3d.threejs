@@ -147,8 +147,7 @@ test('a scene that throws every frame keeps the viewer alive', async ({ page }) 
     b.updateView = () => { if (n++ < 50) throw new Error('planted fault'); orig(); };
     return b.stats.frames;
   });
-  await page.waitForTimeout(2000);
-  const frames1 = await page.evaluate(() => (window as any).__bridge.body.stats.frames);
-  expect(frames1).toBeGreaterThan(frames0 + 5);
-  expect(await page.evaluate(() => (window as any).__bridge.body._frameErrors)).toBeGreaterThanOrEqual(50);
+  // a machine without a graphics card may draw only two frames a second
+  await expect.poll(() => page.evaluate(() => (window as any).__bridge.body._frameErrors), { timeout: 60_000 }).toBeGreaterThanOrEqual(50);
+  await expect.poll(() => page.evaluate(() => (window as any).__bridge.body.stats.frames), { timeout: 60_000 }).toBeGreaterThan(frames0 + 5);
 });

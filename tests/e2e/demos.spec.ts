@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 
 for (const id of ['fusion', 'holiday', 'giza']) {
   test(`demo ${id} builds, draws and reacts to a control`, async ({ page }) => {
+    test.setTimeout(300_000); // the two waits below may take 90 s each on a machine without a graphics card
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`/?demo=${id}`);

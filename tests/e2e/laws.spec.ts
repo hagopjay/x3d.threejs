@@ -61,12 +61,11 @@ async function draw(page: Page, body: string, head?: string) {
   return png.toString('base64');
 }
 
-test('two files that mean the same scene are drawn the same', async ({ page }) => {
-  test.setTimeout(240_000);
-  await page.goto('./');
-  await page.waitForFunction(() => !!(window as any).__x3dStudio?.runtime?.body);
-  const broken: string[] = [];
-  for (const p of PAIRS) {
+// One test for each law, so that a slow machine gets a full time limit for each pair and a failure names its law.
+for (const p of PAIRS) {
+  test(`two files that mean the same scene are drawn the same: ${p.law} (${p.clause})`, async ({ page }) => {
+    await page.goto('./');
+    await page.waitForFunction(() => !!(window as any).__x3dStudio?.runtime?.body);
     const [a, b] = [await draw(page, p.a), await draw(page, p.b, p.head)];
     const r = await page.evaluate(async (two) => {
       const [A, B] = await Promise.all(two.map(async (s) => {
@@ -90,7 +89,7 @@ test('two files that mean the same scene are drawn the same', async ({ page }) =
       let lit = 0; for (let i = 0; i < A.data.length; i += 4) if (A.data[i] + A.data[i + 1] + A.data[i + 2] > 90) lit++;
       return { off: lone(A, B) + lone(B, A), lit };
     }, [a, b]);
-    if (r.off >= 40 || r.lit < 400) broken.push(`${p.law} (${p.clause}): ${r.off} pixels differ, ${r.lit} pixels show something`);
-  }
-  expect(broken).toEqual([]);
-});
+    expect(r.off, 'pixels that differ').toBeLessThan(40);
+    expect(r.lit, 'pixels that show something').toBeGreaterThanOrEqual(400);
+  });
+}
