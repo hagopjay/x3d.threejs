@@ -15,6 +15,10 @@
 // 10. viewpointStack() (the bind stacks themselves are the engine's).
 // 11. IndexedFaceSet: Newell face normals, ear-clipping of concave faces.
 // 12. Pause (embedded viewers off screen).
+// 13. Found by "proved equal, drawn differently" (two files that mean the same scene, drawn by this engine, compared):
+//     a. A lamp with global FALSE lit the whole world. It now lights only the shapes under its parent group (19775-1 17.2.1).
+//     b. Cylinder drew its side with side FALSE.
+// 14. UNIT statements for angles, which the reader reported and did not apply.
 
 (function (G) {
   const THREE = G.THREE;
@@ -502,4 +506,98 @@
   Body.prototype.frame = function () { if (this._paused) return; return framePause.call(this); };
   Body.prototype.setPaused = function (on) { this._paused = !!on; return this._paused; };
   Body.prototype.isPaused = function () { return !!this._paused; };
+
+  // ---------------------------------------------------------------------------
+  // 13. Laws of the standard that this engine broke (see the header)
+  // ---------------------------------------------------------------------------
+  // a. three.js lights every mesh with every light. While the scene has a lamp with global FALSE, each lit material gets one
+  //    bit per light, and each mesh sets the bits of the lights that reach it. A scene without such a lamp is left alone.
+  const KIND = [['isPointLight', 'x3dLampP', 'getPointLightInfo( pointLight, geometryPosition, directLight );'], ['isSpotLight', 'x3dLampS', 'getSpotLightInfo( spotLight, geometryPosition, directLight );'],
+    ['isDirectionalLight', 'x3dLampD', 'getDirectionalLightInfo( directionalLight, directLight );']];
+  const LAMPS = { x3dLampP: { value: -1 }, x3dLampS: { value: -1 }, x3dLampD: { value: -1 } };
+  const isLit = (m) => m && (m.isMeshStandardMaterial || m.isMeshPhongMaterial || m.isMeshLambertMaterial || m.isMeshToonMaterial);
+  const patchLamps = (sh) => {
+    Object.assign(sh.uniforms, LAMPS);
+    let begin = THREE.ShaderChunk.lights_fragment_begin;
+    for (const [, name, call] of KIND) begin = begin.replace(call, `${call}\n\t\tif ( ( ( ${name} >> UNROLLED_LOOP_INDEX ) & 1 ) == 0 ) { directLight.color = vec3( 0.0 ); directLight.visible = false; }`);
+    sh.fragmentShader = 'uniform int x3dLampP; uniform int x3dLampS; uniform int x3dLampD;\n' + sh.fragmentShader.replace('#include <lights_fragment_begin>', begin);
+  };
+  let lastDrawn = null;
+  const lampHook = (o) => {
+    const prev = o.onBeforeRender;
+    o.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
+      const bits = this.userData.x3dLamps;
+      if (bits && isLit(material)) {
+        KIND.forEach(([, name], i) => { LAMPS[name].value = bits[i]; });
+        if (lastDrawn === material) {   // three.js uploads uniforms when the material changes, not when only the mesh does
+          const p = renderer.properties.get(material).currentProgram, u = p && p.getUniforms().map, gl = renderer.getContext();
+          if (u) for (const [, name] of KIND) if (u[name]) u[name].setValue(gl, LAMPS[name].value);
+        }
+      }
+      lastDrawn = material;
+      if (prev) prev.call(this, renderer, scene, camera, geometry, material, group);
+    };
+  };
+  const scopeLamps = (body) => {
+    const scoped = (body.lights || []).some((l) => l.parent && l.visible && l.userData.node && l.userData.node.f.global === false);
+    if (!scoped && !body._lampScope) return;
+    body._lampScope = scoped; lastDrawn = null;
+    // the order in which three.js numbers its lights: as they stand in the tree, those that cast shadows or carry a map first
+    const lamps = KIND.map(([is]) => { const l = []; body.scene.traverseVisible((o) => { if (o[is]) l.push(o); }); return l.sort((a, b) => (b.castShadow ? 2 : 0) - (a.castShadow ? 2 : 0) + (b.map ? 1 : 0) - (a.map ? 1 : 0)); });
+    const inside = (o, group) => { for (let a = o; a; a = a.parent) if (a === group) return true; return false; };
+    body.scene.traverse((o) => {
+      if (!o.material || !(o.isMesh || o.isLine || o.isPoints)) return;
+      if (!o.userData.x3dLampHook) { o.userData.x3dLampHook = true; lampHook(o); }
+      o.userData.x3dLamps = lamps.map((list) => { let bits = -1; list.slice(0, 32).forEach((l, i) => { const n = l.userData.node; if (scoped && n && n.f.global === false && !inside(o, l.parent)) bits &= ~(1 << i); }); return bits; });
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (isLit(m) && !(m.userData.keys || []).includes('lamps')) { body.patchMaterial(m, 'lamps', patchLamps); m.needsUpdate = true; }
+    });
+  };
+  const frameLamps = Body.prototype.frame;
+  Body.prototype.frame = function () { if (!this._disposed && !this._paused && this.scene) scopeLamps(this); return frameLamps.call(this); };
+
+  // b. Group 0 of a CylinderGeometry is its side: cut it from the index, the caps stay as they are.
+  const cylinder = Body.prototype.threeGeometry0;
+  Body.prototype.threeGeometry0 = function (g) {
+    const geo = cylinder.call(this, g);
+    if (g.type !== 'Cylinder' || g.f.side !== false || !geo || !geo.index) return geo;
+    const keep = [], groups = [];
+    for (const gr of geo.groups) if (gr.materialIndex !== 0) { groups.push([keep.length, gr.count, gr.materialIndex]); for (let i = gr.start; i < gr.start + gr.count; i++) keep.push(geo.index.getX(i)); }
+    geo.setIndex(keep); geo.clearGroups(); for (const gr of groups) geo.addGroup(...gr);
+    return geo;
+  };
+
+  // ---------------------------------------------------------------------------
+  // 14. UNIT category='angle' (19775-1 4.3.6): the file is read with its angles in radians
+  // ---------------------------------------------------------------------------
+  {
+    const ANGLES = new Set(['creaseAngle', 'beamWidth', 'cutOffAngle', 'startAngle', 'endAngle', 'minAngle', 'maxAngle', 'axis1Angle', 'axis2Angle', 'axis3Angle', 'diskAngle', 'skyAngle', 'groundAngle', 'coneInnerAngle', 'coneOuterAngle']);
+    const kind = (node, field) => {   // 'all' numbers are angles, every 'fourth' one is, or none
+      const d = R.DEFS[node] && R.DEFS[node][field], t = d && d[0];
+      if (t === 'SFRotation' || t === 'MFRotation') return 'fourth';
+      if (ANGLES.has(field) || (field === 'fieldOfView' && !/^Ortho|^TextureProjectorParallel$/.test(node)) || (field === 'rotation' && node === 'TextureTransform')
+        || (field === 'offset' && node === 'CylinderSensor') || (field === 'angle' && node === 'ConeEmitter')) return 'all';
+      return null;
+    };
+    const toRadians = (text) => {
+      if (typeof text !== 'string' || !/<unit\b/.test(text)) return text;
+      const doc = new DOMParser().parseFromString(text, 'application/xml'); if (doc.getElementsByTagName('parsererror').length) return text;
+      const unit = [...doc.getElementsByTagName('unit')].find((u) => u.getAttribute('category') === 'angle'), k = unit ? Number(unit.getAttribute('conversionFactor')) : 1;
+      if (!(k > 0) || k === 1) return text;
+      const scale = (e, name, how) => {
+        const v = e.getAttribute(name); if (!how || !v || !v.trim()) return;
+        e.setAttribute(name, v.trim().split(/[\s,]+/).map((x, i) => (how === 'all' || i % 4 === 3 ? String(Number(x) * k) : x)).join(' '));
+      };
+      const rotations = new Set();   // "prototype field" pairs that hold rotations
+      for (const p of doc.querySelectorAll('ProtoDeclare > ProtoInterface > field, ExternProtoDeclare > field')) {
+        if (!/^[SM]FRotation$/.test(p.getAttribute('type'))) continue;
+        const proto = p.closest('ProtoDeclare, ExternProtoDeclare'); rotations.add(proto.getAttribute('name') + ' ' + p.getAttribute('name')); scale(p, 'value', 'fourth');
+      }
+      for (const v of doc.getElementsByTagName('fieldValue')) if (v.parentElement && rotations.has(v.parentElement.getAttribute('name') + ' ' + v.getAttribute('name'))) scale(v, 'value', 'fourth');
+      for (const e of doc.getElementsByTagName('*')) if (R.DEFS[e.nodeName]) for (const a of [...e.attributes]) scale(e, a.name, kind(e.nodeName, a.name));
+      unit.setAttribute('conversionFactor', '1');
+      return new XMLSerializer().serializeToString(doc);
+    };
+    const parse = R.parseX3D;
+    R.parseX3D = Object.assign(function (text) { return parse.call(this, toRadians(text)); }, parse);
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
