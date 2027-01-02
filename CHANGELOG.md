@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+- What a scene does over time, found by playing two scenes that must play the same (`tests/unit/behaviour.test.ts`, `tests/e2e/behaviour.spec.ts`). The repairs are made in x3d.loom and extracted here:
+  - `TimeSensor`: an input is answered in the same timestamp; `cycleTime` is the moment the cycle began; a new `cycleInterval` keeps the place in the cycle; `loop` FALSE ends with the current cycle (8.2.4, 8.4.1).
+  - The same `ROUTE` written twice is one (4.4.8.2).
+  - `IntegerSequencer` has `next` and `previous`; a damper with `tau` 0 passes the value on at once; a list of vectors can enter any field of its type.
+  - `ProximitySensor` works.
+  - A `Transform`, `Switch` or group used twice changes in every place (4.4.3).
 - Two departures from ISO/IEC 19775-1, found by drawing two files that mean the same scene and comparing the pictures (hardening section 13, `tests/e2e/laws.spec.ts`):
   - A lamp with `global` FALSE lit the whole world. It now lights only the shapes under its parent group (17.2.1).
   - `Cylinder` drew its side with `side` FALSE (13.3.3).
